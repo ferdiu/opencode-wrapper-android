@@ -107,6 +107,13 @@ interface OpenCodeClient {
      *  unscoped calls only see the default instance). Empty on any failure -
      *  the readout screen simply shows the message variant. */
     suspend fun listPendingPermissions(sessionId: String, directory: String?): List<PendingPermission>
+
+    /** Pending questions/forms for one session - i.e. the agent is waiting on
+     *  the user. v2 calls them "forms"; both map to [OcEvent.QuestionAsked].
+     *  Empty on any failure. On v1, [directory] scopes the listing to that
+     *  project instance (unscoped calls only see the server's default
+     *  instance); v2's session-scoped endpoint needs none. */
+    suspend fun listPendingQuestions(sessionId: String, directory: String?): List<PendingQuestion>
 }
 
 data class SessionSnapshot(
@@ -146,4 +153,10 @@ data class PendingPermission(
     val id: String,
     /** Human-readable label: "permission: firstPattern", or just the permission name. */
     val label: String,
+)
+
+data class PendingQuestion(
+    val id: String,
+    /** First question text (or its description/header) when present. */
+    val prompt: String?,
 )

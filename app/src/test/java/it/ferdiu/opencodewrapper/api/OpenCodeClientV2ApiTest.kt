@@ -249,6 +249,54 @@ class OpenCodeClientV2ApiTest {
     }
 
     @Test
+    fun `pending forms map id and first field description filtered by session id`() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """
+            { "data": [
+              { "id": "frm_1", "sessionID": "ses_1", "title": "Questions",
+                "fields": [ { "key": "q0", "title": "Pick", "description": "Which database?" } ] },
+              { "id": "frm_9", "sessionID": "ses_other", "title": "Questions",
+                "fields": [ { "key": "q0", "description": "Other?" } ] }
+            ] }
+            """.trimIndent()
+        ))
+
+        val pending = client().listPendingQuestions("ses_1", null)
+        assertEquals(listOf(PendingQuestion("frm_1", "Which database?")), pending)
+        assertEquals("/api/session/ses_1/form", server.takeRequest().path)
+    }
+
+    @Test
+    fun `pending form prompt falls back to field title then form title`() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """
+            { "data": [
+              { "id": "frm_1", "sessionID": "ses_1", "title": "Questions",
+                "fields": [ { "key": "q0", "title": "Pick a branch" } ] },
+              { "id": "frm_2", "sessionID": "ses_1", "title": "Questions", "fields": [] }
+            ] }
+            """.trimIndent()
+        ))
+
+        assertEquals(
+            listOf(PendingQuestion("frm_1", "Pick a branch"), PendingQuestion("frm_2", "Questions")),
+            client().listPendingQuestions("ses_1", null),
+        )
+    }
+
+    @Test
+    fun `pending forms empty on http error`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertEquals(emptyList<PendingQuestion>(), client().listPendingQuestions("ses_1", null))
+    }
+
+    @Test
+    fun `pending forms empty on malformed body`() = runTest {
+        server.enqueue(MockResponse().setBody("not json"))
+        assertEquals(emptyList<PendingQuestion>(), client().listPendingQuestions("ses_1", null))
+    }
+
+    @Test
     fun `snapshot null on http error`() = runTest {
         server.enqueue(MockResponse().setResponseCode(404))
         assertNull(client().getSessionSnapshot("ses_x"))

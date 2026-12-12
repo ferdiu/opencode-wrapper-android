@@ -180,4 +180,58 @@ class OpenCodeClientV1SessionsTest {
         server.enqueue(MockResponse().setResponseCode(500))
         assertEquals(emptyList<PendingPermission>(), client().listPendingPermissions("ses_1", null))
     }
+
+    @Test
+    fun `pending questions map request id and first question text filtered by session id`() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """
+            [
+              { "id": "req_1", "sessionID": "ses_1", "questions": [ { "question": "Which database?", "header": "DB" } ] },
+              { "id": "req_9", "sessionID": "ses_other", "questions": [ { "question": "Other?", "header": "Other" } ] },
+              { "id": "req_2", "sessionID": "ses_1", "questions": [ { "question": "Deploy now?", "header": "Deploy" } ] }
+            ]
+            """.trimIndent()
+        ))
+        val pending = client().listPendingQuestions("ses_1", "/home/dev/shop-api")
+        assertEquals(
+            listOf(PendingQuestion("req_1", "Which database?"), PendingQuestion("req_2", "Deploy now?")),
+            pending,
+        )
+        val recorded = server.takeRequest()
+        assertEquals("/question", recorded.requestUrl!!.encodedPath)
+        assertEquals("/home/dev/shop-api", recorded.requestUrl!!.queryParameter("directory"))
+    }
+
+    @Test
+    fun `pending question prompt prefers request id and falls back to header then message`() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """
+            [
+              { "requestID": "req_1", "sessionID": "ses_1", "questions": [ { "header": "Only a header" } ] },
+              { "id": "req_2", "sessionID": "ses_1", "prompt": "Explicit prompt", "questions": [ { "question": "Ignored?" } ] },
+              { "id": "req_3", "sessionID": "ses_1", "message": "Legacy message", "questions": [] }
+            ]
+            """.trimIndent()
+        ))
+        assertEquals(
+            listOf(
+                PendingQuestion("req_1", "Only a header"),
+                PendingQuestion("req_2", "Explicit prompt"),
+                PendingQuestion("req_3", "Legacy message"),
+            ),
+            client().listPendingQuestions("ses_1", null),
+        )
+    }
+
+    @Test
+    fun `pending questions empty on http error`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(500))
+        assertEquals(emptyList<PendingQuestion>(), client().listPendingQuestions("ses_1", null))
+    }
+
+    @Test
+    fun `pending questions empty on malformed body`() = runTest {
+        server.enqueue(MockResponse().setBody("not json"))
+        assertEquals(emptyList<PendingQuestion>(), client().listPendingQuestions("ses_1", null))
+    }
 }

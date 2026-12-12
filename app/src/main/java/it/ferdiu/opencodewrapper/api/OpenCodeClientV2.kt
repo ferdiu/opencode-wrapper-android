@@ -345,6 +345,27 @@ class OpenCodeClientV2(
             .mapNotNull { runCatching { pendingPermissionFromInfo(it.jsonObject) }.getOrNull() }
     }.getOrDefault(emptyList())
 
+    override suspend fun listPendingQuestions(sessionId: String, directory: String?): List<PendingQuestion> = runCatching {
+        // Session-scoped like listPendingPermissions: the endpoint only
+        // returns this session's forms, so no directory scoping is required.
+        // The server already filters to pending forms, so every entry needs
+        // surfacing.
+        val request = authedRequest("${config.normalizedBaseUrl}/api/session/$sessionId/form").build()
+        val body = executeAsync(request).use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body.string()
+        }
+        if (body.isEmpty()) return emptyList()
+        val root = json.parseToJsonElement(body).jsonObject
+        val entries = root["data"]?.jsonArray ?: return emptyList()
+        entries.filter { entry ->
+            (entry as? JsonObject)?.get("sessionID")
+                ?.takeIf { it !is JsonNull }
+                ?.jsonPrimitive?.contentOrNull() == sessionId
+        }
+            .mapNotNull { runCatching { pendingQuestionFromInfo(it.jsonObject) }.getOrNull() }
+    }.getOrDefault(emptyList())
+
     /** Fetches a form's detail and returns its first field key, or null when
      *  the form is gone/unreachable (the "q0" fallback then applies). */
     private suspend fun formFirstFieldKey(sessionId: String, formId: String): String? = runCatching {
@@ -374,6 +395,22 @@ class OpenCodeClientV2(
             .orEmpty()
         val label = if (resources.isEmpty()) action else "$action: " + resources.joinToString(", ")
         return PendingPermission(id, label)
+    }
+
+    private fun pendingQuestionFromInfo(obj: JsonObject): PendingQuestion {
+        val id = obj["id"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+            ?: error("missing form id")
+        // Same labelling as OcEventParser.parseV2's "form.created": the form
+        // title is the static "Questions", the actual question text lives in
+        // the first field's description (falling back to the field title).
+        val prompt = (obj["fields"] as? kotlinx.serialization.json.JsonArray)
+            ?.firstOrNull()?.let { (it as? JsonObject) }
+            ?.let { field ->
+                field["description"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+                    ?: field["title"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+            }
+            ?: obj["title"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+        return PendingQuestion(id, prompt)
     }
 
     private fun JsonPrimitive.contentOrNull(): String? = runCatching { content }.getOrNull()

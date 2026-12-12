@@ -358,6 +358,32 @@ class OpenCodeClientV1(
             .mapNotNull { runCatching { pendingPermissionFromInfo(it.jsonObject) }.getOrNull() }
     }.getOrDefault(emptyList())
 
+    override suspend fun listPendingQuestions(sessionId: String, directory: String?): List<PendingQuestion> = runCatching {
+        // Verified live: GET /question?directory=<worktree> returns a bare
+        // array of pending questions across all sessions; the directory
+        // parameter is what makes non-default project instances visible
+        // (same scoping as replies).
+        val httpUrl = "${config.normalizedBaseUrl}/question".toHttpUrl().newBuilder()
+            .apply { if (directory != null) addQueryParameter("directory", directory) }
+            .build()
+        val request = authedRequest(httpUrl.toString()).build()
+        val body = executeAsync(request).use { resp ->
+            if (!resp.isSuccessful) return emptyList()
+            resp.body.string()
+        }
+        if (body.isEmpty()) return emptyList()
+        val root = json.parseToJsonElement(body)
+        if (root !is kotlinx.serialization.json.JsonArray) return emptyList()
+        root.filter { entry ->
+            // JsonNull.content returns the literal "null" (see ocSessionFromInfo),
+            // so nulls are filtered out before reading the primitive.
+            (entry as? JsonObject)?.get("sessionID")
+                ?.takeIf { it !is JsonNull }
+                ?.jsonPrimitive?.contentOrNull() == sessionId
+        }
+            .mapNotNull { runCatching { pendingQuestionFromInfo(it.jsonObject) }.getOrNull() }
+    }.getOrDefault(emptyList())
+
     private fun pendingPermissionFromInfo(obj: JsonObject): PendingPermission {
         val id = obj["id"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
             ?: error("missing permission id")
@@ -373,6 +399,22 @@ class OpenCodeClientV1(
         // patterns list - show all of them, not just the first.
         val label = if (patterns.isEmpty()) permission else "$permission: " + patterns.joinToString(", ")
         return PendingPermission(id, label)
+    }
+
+    private fun pendingQuestionFromInfo(obj: JsonObject): PendingQuestion {
+        // Same id/labelling as OcEventParser's v1 "question.asked": older
+        // payloads use "requestID", newer ones "id"; the prompt is an explicit
+        // prompt/message, else the first question's text or header.
+        val id = obj["requestID"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+            ?: obj["id"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+            ?: error("missing question id")
+        val firstQuestion = (obj["questions"] as? kotlinx.serialization.json.JsonArray)
+            ?.firstOrNull() as? JsonObject
+        val prompt = obj["prompt"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+            ?: obj["message"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+            ?: firstQuestion?.get("question")?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+            ?: firstQuestion?.get("header")?.takeIf { it !is JsonNull }?.jsonPrimitive?.contentOrNull()
+        return PendingQuestion(id, prompt)
     }
 
     private fun JsonPrimitive.contentOrNull(): String? = runCatching { content }.getOrNull()

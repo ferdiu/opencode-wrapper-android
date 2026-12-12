@@ -103,16 +103,20 @@ class NotificationRouter(private val context: Context) {
 
             is OcEvent.PermissionAsked -> {
                 rememberDirectory(event.sessionId, directory)
-                sessionPermissions.getOrPut(event.sessionId) { mutableSetOf() }.add(event.permissionId)
-                NotificationHelper.notifyPermission(
-                    context = context,
-                    permissionId = event.permissionId,
-                    sessionId = event.sessionId,
-                    commandLabel = event.title?.takeIf { it.isNotBlank() }
-                        ?: "The agent is waiting on a permission decision",
-                    sessionLabel = sessionLabel(event.sessionId),
-                    directory = sessionDirectories[event.sessionId],
-                )
+                // Alert only on a newly seen request: this also covers the
+                // reconnect recovery pass re-reporting a request that is
+                // still pending (silently keeping the set entry).
+                if (sessionPermissions.getOrPut(event.sessionId) { mutableSetOf() }.add(event.permissionId)) {
+                    NotificationHelper.notifyPermission(
+                        context = context,
+                        permissionId = event.permissionId,
+                        sessionId = event.sessionId,
+                        commandLabel = event.title?.takeIf { it.isNotBlank() }
+                            ?: "The agent is waiting on a permission decision",
+                        sessionLabel = sessionLabel(event.sessionId),
+                        directory = sessionDirectories[event.sessionId],
+                    )
+                }
             }
 
             is OcEvent.PermissionReplied -> {
@@ -125,16 +129,20 @@ class NotificationRouter(private val context: Context) {
 
             is OcEvent.QuestionAsked -> {
                 rememberDirectory(event.sessionId, directory)
-                sessionQuestions.getOrPut(event.sessionId) { mutableSetOf() }.add(event.requestId)
-                NotificationHelper.notifyQuestion(
-                    context = context,
-                    requestId = event.requestId,
-                    sessionId = event.sessionId,
-                    prompt = event.prompt?.takeIf { it.isNotBlank() }
-                        ?: "The agent needs your input",
-                    sessionLabel = sessionLabel(event.sessionId),
-                    directory = sessionDirectories[event.sessionId],
-                )
+                // Same duplicate guard as PermissionAsked: only a newly seen
+                // request alerts, so the reconnect recovery pass (and a
+                // repeated live event) does not re-alert the same prompt.
+                if (sessionQuestions.getOrPut(event.sessionId) { mutableSetOf() }.add(event.requestId)) {
+                    NotificationHelper.notifyQuestion(
+                        context = context,
+                        requestId = event.requestId,
+                        sessionId = event.sessionId,
+                        prompt = event.prompt?.takeIf { it.isNotBlank() }
+                            ?: "The agent needs your input",
+                        sessionLabel = sessionLabel(event.sessionId),
+                        directory = sessionDirectories[event.sessionId],
+                    )
+                }
             }
 
             is OcEvent.QuestionSettled -> {

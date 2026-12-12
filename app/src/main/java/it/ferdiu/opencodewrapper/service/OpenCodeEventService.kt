@@ -212,8 +212,35 @@ class OpenCodeEventService : LifecycleService() {
                 val sessions = client.listActiveSessions()
                 for (s in sessions) {
                     notificationRouter.onRecoveredStatus(s.id, s.statusType)
+                    recoverPendingRequests(client, s.id)
                 }
             }.onFailure { e -> Log.w(TAG, "Recovery pass failed: ${e.message}") }
+        }
+    }
+
+    /** Re-surfaces permission requests and questions/forms that were raised
+     *  while the stream was down, so a missed "needs your input" notification
+     *  is still posted (and its actions can reply). The listings return empty
+     *  on failure, so a broken endpoint never aborts the status replay for
+     *  later sessions. */
+    private suspend fun recoverPendingRequests(client: OpenCodeClient, sessionId: String) {
+        // A SessionSnapshot carries no directory, so the recovery pass cannot
+        // scope v1 calls to the session's project instance and passes null
+        // (v2's session-scoped endpoints need none). LIMIT: a v1 reply from a
+        // recovered notification is only scoped correctly once the directory
+        // is learned from a live event - until then the server resolves the
+        // default instance and a non-default request may 404.
+        if (notificationRouter.needsTitle(sessionId)) {
+            val title = runCatching { client.getSessionSnapshot(sessionId)?.title }.getOrNull()
+            if (title != null) {
+                notificationRouter.onEvent(OcEvent.SessionUpdated(sessionId, title))
+            }
+        }
+        for (p in client.listPendingPermissions(sessionId, null)) {
+            notificationRouter.onEvent(OcEvent.PermissionAsked(p.id, sessionId, p.label))
+        }
+        for (q in client.listPendingQuestions(sessionId, null)) {
+            notificationRouter.onEvent(OcEvent.QuestionAsked(q.id, sessionId, q.prompt))
         }
     }
 
