@@ -273,7 +273,20 @@ a documented best guess:
   enforcement in newer versions) which doesn't fit here.
 - Reconnects use exponential backoff with jitter (`ReconnectPolicy`),
   capped at 60s, so a server restart doesn't get hammered by every client
-  reconnecting in lockstep.
+  reconnecting in lockstep. The backoff is cleared only after a connection
+  stays up for 30 s (two v2 heartbeats) and steps one level back after a
+  shorter connection that still delivered events — so a proxy recycling
+  streams just under the threshold can't drift into long notification
+  blackouts, while a pure accept-then-drop cycle still backs off.
+- The SSE stream is never read with an infinite timeout. Both server
+  generations send keepalive bytes (`server.heartbeat` every 10 s on v1, a
+  `: heartbeat` SSE comment every 15 s on v2), so the clients use a 45 s
+  read timeout (`SSE_READ_TIMEOUT_MS`). A half-open connection (server
+  restart/upgrade, reverse-proxy or Tailscale flap) therefore fails within
+  ~45 s and the service reconnects, instead of hanging silently until the
+  app is restarted. The foreground notification shows the real state
+  (connecting / connected / reconnecting / offline) and is no longer reset
+  to "Connecting…" by every activity resume.
 - The app asks the user to exempt it from battery optimization (a system
   dialog, not silently granted) since Doze can otherwise suspend the
   service's network access.
