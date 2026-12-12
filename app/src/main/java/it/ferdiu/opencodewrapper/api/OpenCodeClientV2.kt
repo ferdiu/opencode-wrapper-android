@@ -87,7 +87,8 @@ class OpenCodeClientV2(
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 
     /** Bounded client for one-shot REST calls (replies, snapshots, health).
-     *  The infinite-timeout [http] stays dedicated to the SSE stream only. */
+     *  The generous-read-timeout [http] stays dedicated to the SSE stream
+     *  only. */
     private val restHttp = http.newBuilder()
         .callTimeout(REST_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
         .build()
@@ -440,11 +441,20 @@ class OpenCodeClientV2(
         private const val TAG = "OpenCodeClientV2"
         private const val REST_CALL_TIMEOUT_SECONDS = 30L
 
-        fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
-            // SSE connections are long-lived by design; disable the read
-            // timeout for the stream itself while keeping connect/write sane.
+        /** SSE read timeout. The stream is long-lived but never silent: the
+         *  server sends keepalive bytes even when idle (`: heartbeat` comment
+         *  lines every 15 s), and OkHttp restarts the read timeout on every
+         *  byte received. Missing roughly three in a row therefore means the
+         *  connection is dead/half-open (server restart, reverse-proxy or
+         *  Tailscale flap): the read timeout fires, the EventSource fails,
+         *  [events] closes with that IOException and OpenCodeEventService
+         *  reconnects. A `0` (infinite) timeout would hang instead, silently
+         *  dropping notifications until the app restarts. */
+        internal const val SSE_READ_TIMEOUT_MS = 45_000L
+
+        fun defaultHttpClient(readTimeoutMs: Long = SSE_READ_TIMEOUT_MS): OkHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
             .writeTimeout(15, TimeUnit.SECONDS)
             .retryOnConnectionFailure(true)
             .build()

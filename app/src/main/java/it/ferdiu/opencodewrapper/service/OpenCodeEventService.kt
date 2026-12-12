@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import android.os.SystemClock
 import android.util.Log
 import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
@@ -46,6 +47,11 @@ class OpenCodeEventService : LifecycleService() {
 
     private var running = false
 
+    /** Last text posted to the foreground notification, so a repeated
+     *  onStartCommand (every activity resume re-starts the service) leaves the
+     *  visible status alone instead of resetting it to "Connecting…". */
+    private var serviceStatusText: String? = null
+
     override fun onCreate() {
         super.onCreate()
         configStore = ServerConfigStore(this)
@@ -58,7 +64,8 @@ class OpenCodeEventService : LifecycleService() {
         super.onStartCommand(intent, flags, startId)
 
         val notification = NotificationHelper.buildServiceNotification(
-            this, getString(it.ferdiu.opencodewrapper.R.string.service_notif_connecting)
+            this,
+            serviceStatusText ?: getString(it.ferdiu.opencodewrapper.R.string.service_notif_connecting)
         )
         ServiceCompat.startForeground(
             this,
@@ -102,10 +109,11 @@ class OpenCodeEventService : LifecycleService() {
                 runRecoveryPass(client)
 
                 updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_title))
-                reconnectPolicy.reset()
 
+                val connectedAt = SystemClock.elapsedRealtime()
                 val connectionEnded = runEventStream(client, config)
                 if (!connectionEnded) return@launch // service was stopped
+                if (SystemClock.elapsedRealtime() - connectedAt >= HEALTHY_CONNECTION_MS) reconnectPolicy.reset()
 
                 val delayMs = reconnectPolicy.nextDelayMs()
                 updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_reconnecting))
@@ -164,6 +172,7 @@ class OpenCodeEventService : LifecycleService() {
     }
 
     private fun updateServiceNotification(text: String) {
+        serviceStatusText = text
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
         manager.notify(NotificationHelper.SERVICE_NOTIFICATION_ID, NotificationHelper.buildServiceNotification(this, text))
     }
@@ -175,6 +184,11 @@ class OpenCodeEventService : LifecycleService() {
 
     companion object {
         private const val TAG = "OpenCodeEventService"
+
+        /** A stream that stayed connected this long is healthy, so clear the
+         *  reconnect backoff (covers two 15 s v2 heartbeats); repeated
+         *  accept-then-drop cycles keep growing the delay instead. */
+        private const val HEALTHY_CONNECTION_MS = 30_000L
 
         fun start(context: Context) {
             val intent = Intent(context, OpenCodeEventService::class.java)

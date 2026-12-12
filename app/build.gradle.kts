@@ -42,6 +42,12 @@ android {
     buildFeatures {
         viewBinding = true
     }
+
+    testOptions {
+        // Plain JVM unit tests drive the SSE clients, whose OkHttp callbacks
+        // call android.util.Log; without this the stubs throw "not mocked".
+        unitTests.isReturnDefaultValues = true
+    }
 }
 
 dependencies {
