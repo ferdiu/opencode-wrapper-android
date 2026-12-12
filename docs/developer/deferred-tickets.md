@@ -40,22 +40,6 @@ address later"). Each entry records provenance, severity, and status.
 
 ## Bugs (BUG)
 
-### BUG-1 · Reconnect recovery pass ignores pending permissions and forms · OPEN · MEDIUM · opened 2026-12-12
-- **From:** code review of commit `326d97d` (SSE self-healing watchdog), 2026-12-12.
-- **Problem:** `OpenCodeEventService.runRecoveryPass` only replays session
-  *status* through `NotificationRouter.onRecoveredStatus`, so a permission
-  request or form/question raised during a disconnect is never re-surfaced.
-  With the new watchdog the dead window is bounded (~45 s read timeout +
-  backoff + connect), but it is exactly the window the watchdog exists for:
-  a permission asked while the phone was reconnecting stays invisible until
-  the user opens the web UI.
-- **Action:** widen the recovery pass: after reconnecting, fetch pending
-  permissions and pending forms for active sessions (the v1 client already
-  has `listPendingPermissions` for the car app; add the v2 equivalent) and
-  feed them to `NotificationRouter` so missed "needs your input"
-  notifications are posted (and their actions can reply). Add tests for the
-  recovery mapping.
-
 ## Technical debt (DEBT)
 
 ## User experience (UX)
@@ -67,3 +51,11 @@ address later"). Each entry records provenance, severity, and status.
 ## Operations (OPS)
 
 ## Compaction log
+- 2026-12-12 — compaction on user request (file was far below the 400-line
+  trigger, and the removed ticket was resolved the same day, so the 90-day
+  rule would normally have kept it): removed **BUG-1** (reconnect recovery
+  ignored pending permissions/forms). Fixed in `5bfc5be` — the recovery pass
+  now re-surfaces pending permissions and questions/forms for active sessions
+  on both protocol generations, and `NotificationRouter` only alerts for
+  newly seen requests so repeated recovery passes cannot re-alert. Lines:
+  69 before → 61 after.

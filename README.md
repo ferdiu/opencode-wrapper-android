@@ -247,11 +247,15 @@ a documented best guess:
 - **Durable replay/cursor endpoint.** I could not find a documented,
   stable "durable event log with a replay cursor" distinct from session
   status/detail. So reconnect recovery here is: reconnect the SSE stream,
-  then re-fetch `/session/status` to detect any idle/busy/error transition
-  that happened while disconnected — not true event-log replay. If a future
-  OpenCode release adds an explicit cursor/replay endpoint, only
-  `OpenCodeClient.getSessionSnapshot`/`listActiveSessions` and the recovery
-  pass in `OpenCodeEventService` need to change.
+  re-fetch `/session/status` to detect any idle/busy/error transition that
+  happened while disconnected, and re-list pending permissions
+  (`/permission`, `/api/session/{id}/permission`) and questions/forms
+  (`/question`, `/api/session/{id}/form`, pending-only by server contract) so
+  missed "needs your input" notifications still appear — not true
+  event-log replay. If a future OpenCode release adds an explicit
+  cursor/replay endpoint, only
+  `OpenCodeClient.getSessionSnapshot`/`listActiveSessions`/`listPending*` and
+  the recovery pass in `OpenCodeEventService` need to change.
 - **Server-level auth.** OpenCode's HTTP server doesn't document a built-in
   bearer-auth scheme for v1.18.18 — the `/auth/{providerID}` endpoints
   configure *LLM provider* credentials, not access to the OpenCode server
