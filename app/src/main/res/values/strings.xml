@@ -19,7 +19,7 @@
     <string name="notif_channel_service_name">Connection status</string>
     <string name="notif_channel_service_desc">Ongoing OpenCode event connection</string>
 
-    <string name="service_notif_title">OpenCode connected</string>
+    <string name="service_notif_connected">Connected</string>
     <string name="service_notif_connecting">Connecting to OpenCode…</string>
     <string name="service_notif_reconnecting">Reconnecting…</string>
     <string name="service_notif_offline">Not connected — tap to configure</string>

@@ -24,6 +24,16 @@ class ReconnectPolicy(
         return (capped + jitter).coerceAtLeast(baseDelayMs)
     }
 
+    /** Steps the backoff one notch back toward the shortest delay after a
+     *  connection that delivered events but did not reach the healthy
+     *  threshold. Keeps a server whose streams are recycled just under the
+     *  threshold (e.g. a reverse proxy every ~20-25 s) from drifting into a
+     *  long blackout, while pure accept-then-drop cycles (no events at all)
+     *  still back off. */
+    fun decay() {
+        if (attempt > 0) attempt--
+    }
+
     fun reset() {
         attempt = 0
     }

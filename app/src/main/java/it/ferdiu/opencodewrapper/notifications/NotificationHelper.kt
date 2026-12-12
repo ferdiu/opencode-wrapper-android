@@ -74,7 +74,11 @@ object NotificationHelper {
         )
     }
 
-    fun buildServiceNotification(context: Context, contentText: String): Notification {
+    fun buildServiceNotification(
+        context: Context,
+        contentText: String,
+        contentTitle: String = context.getString(R.string.app_name),
+    ): Notification {
         val openAppIntent = PendingIntent.getActivity(
             context, 0,
             Intent(context, MainActivity::class.java).apply {
@@ -85,7 +89,9 @@ object NotificationHelper {
 
         return NotificationCompat.Builder(context, CHANNEL_SERVICE)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle(context.getString(R.string.service_notif_title))
+            // Title is the steady app name; the connection state lives in the
+            // body so it can never claim "connected" while the stream is down.
+            .setContentTitle(contentTitle)
             .setContentText(contentText)
             .setContentIntent(openAppIntent)
             .setOngoing(true)

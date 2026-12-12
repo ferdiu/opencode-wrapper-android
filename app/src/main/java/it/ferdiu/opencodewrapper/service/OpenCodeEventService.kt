@@ -49,7 +49,12 @@ class OpenCodeEventService : LifecycleService() {
 
     /** Last text posted to the foreground notification, so a repeated
      *  onStartCommand (every activity resume re-starts the service) leaves the
-     *  visible status alone instead of resetting it to "Connecting…". */
+     *  visible status alone instead of resetting it to "Connecting…".
+     *
+     *  Needs no synchronisation: both onStartCommand and the event-loop
+     *  coroutine run on the main dispatcher (lifecycleScope defaults to Main),
+     *  so writes are serialised. A future `launch(Dispatchers.IO)` would break
+     *  that invariant and require a thread-safe field. */
     private var serviceStatusText: String? = null
 
     override fun onCreate() {
@@ -108,12 +113,23 @@ class OpenCodeEventService : LifecycleService() {
                 // or right after a dropped connection).
                 runRecoveryPass(client)
 
-                updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_title))
+                // The status is not touched here: onStartCommand already posts
+                // "Connecting…" for a cold start, and retries are labelled
+                // "Reconnecting…" after the stream drops. Only the onConnected
+                // callback below upgrades the text, so it can never claim
+                // "connected" while the stream is down.
+                val outcome = runEventStream(client, config) {
+                    updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_connected))
+                }
+                if (!outcome.ended) return@launch // service was stopped
 
-                val connectedAt = SystemClock.elapsedRealtime()
-                val connectionEnded = runEventStream(client, config)
-                if (!connectionEnded) return@launch // service was stopped
-                if (SystemClock.elapsedRealtime() - connectedAt >= HEALTHY_CONNECTION_MS) reconnectPolicy.reset()
+                when {
+                    // Long-lived stream: clear the backoff entirely.
+                    outcome.durationMs >= HEALTHY_CONNECTION_MS -> reconnectPolicy.reset()
+                    // Delivered events but got recycled early (e.g. a proxy
+                    // restarting streams every ~20-25 s): ease off, don't grow.
+                    outcome.sawEvent && outcome.durationMs >= PARTIAL_HEALTHY_CONNECTION_MS -> reconnectPolicy.decay()
+                }
 
                 val delayMs = reconnectPolicy.nextDelayMs()
                 updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_reconnecting))
@@ -123,17 +139,47 @@ class OpenCodeEventService : LifecycleService() {
         }
     }
 
-    /** Returns true if the stream ended, and we should reconnect; false only
-     *  if collection was canceled because the service is shutting down. */
-    private suspend fun runEventStream(client: OpenCodeClient, config: ServerConfig): Boolean {
+    /** Outcome of one stream attempt: [ended] distinguishes a dropped stream
+     *  (reconnect) from teardown; [sawEvent] says whether any envelope ever
+     *  arrived; [durationMs] is how long the attempt stayed up. */
+    private data class StreamOutcome(val ended: Boolean, val sawEvent: Boolean, val durationMs: Long)
+
+    /** Runs one SSE stream attempt. [onConnected] fires exactly once per
+     *  attempt, on the first envelope, so callers only announce "connected"
+     *  while the stream is actually delivering bytes. */
+    private suspend fun runEventStream(
+        client: OpenCodeClient,
+        config: ServerConfig,
+        onConnected: () -> Unit,
+    ): StreamOutcome {
+        val startedAt = SystemClock.elapsedRealtime()
+        var sawEvent = false
+        var announced = false
         return try {
             client.events() // global stream: all sessions across all projects
-                .onEach { envelope -> routeEvent(client, envelope) }
+                .onEach { envelope ->
+                    if (!announced) {
+                        announced = true
+                        onConnected()
+                    }
+                    sawEvent = true
+                    routeEvent(client, envelope)
+                }
                 .catch { e -> Log.w(TAG, "Event stream error", e) }
                 .collect()
-            true // flow completed (server closed the stream) -> reconnect
+            // flow completed (server closed the stream) -> reconnect
+            StreamOutcome(
+                ended = true,
+                sawEvent = sawEvent,
+                durationMs = SystemClock.elapsedRealtime() - startedAt,
+            )
         } catch (e: CancellationException) {
-            false // service is being torn down, don't reconnect
+            // service is being torn down, don't reconnect
+            StreamOutcome(
+                ended = false,
+                sawEvent = sawEvent,
+                durationMs = SystemClock.elapsedRealtime() - startedAt,
+            )
         }
     }
 
@@ -189,6 +235,11 @@ class OpenCodeEventService : LifecycleService() {
          *  reconnect backoff (covers two 15 s v2 heartbeats); repeated
          *  accept-then-drop cycles keep growing the delay instead. */
         private const val HEALTHY_CONNECTION_MS = 30_000L
+
+        /** A stream that delivered events for at least this long was clearly
+         *  working (not an accept-then-drop), so a shorter-than-healthy reuse
+         *  counts as progress and steps the backoff back down one notch. */
+        private const val PARTIAL_HEALTHY_CONNECTION_MS = 5_000L
 
         fun start(context: Context) {
             val intent = Intent(context, OpenCodeEventService::class.java)
