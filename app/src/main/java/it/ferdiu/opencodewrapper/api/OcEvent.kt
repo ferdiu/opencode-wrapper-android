@@ -203,8 +203,29 @@ object OcEventParser {
         return when (type) {
             "server.connected" -> OcEvent.Connected(json)
 
-            // v2 has no explicit session.idle/busy events: the execution
-            // lifecycle carries that signal (data = { sessionID }).
+            // Current v2 schemas: session.idle has data = { sessionID } and
+            // session.status has data = { sessionID, status: { type, … } }.
+            // Both keep the same mapping as the v1 parser.
+            "session.idle" -> {
+                val sid = props.stringOrNull("sessionID") ?: return OcEvent.Unknown(type, json)
+                OcEvent.SessionIdle(sid)
+            }
+            "session.status" -> {
+                val sid = props.stringOrNull("sessionID") ?: return OcEvent.Unknown(type, json)
+                val status = props["status"] as? JsonObject
+                when (status?.stringOrNull("type")) {
+                    "idle" -> OcEvent.SessionIdle(sid)
+                    "busy" -> OcEvent.SessionBusy(sid)
+                    "retry" -> OcEvent.SessionRetrying(
+                        sessionId = sid,
+                        attempt = status.intOrNull("attempt") ?: 0,
+                        message = status.stringOrNull("message"),
+                    )
+                    else -> OcEvent.Unknown(type, json)
+                }
+            }
+
+            // Older v2 execution lifecycle events kept for compatibility.
             "session.execution.started" -> {
                 val sid = props.stringOrNull("sessionID") ?: return OcEvent.Unknown(type, json)
                 OcEvent.SessionBusy(sid)

@@ -196,6 +196,105 @@ class OcEventV2ParserTest {
     }
 
     @Test
+    fun `current session idle maps to SessionIdle and keeps location directory`() {
+        val envelope = parseV2Event(
+            """
+            {
+              "id": "evt_idle",
+              "created": 10,
+              "type": "session.idle",
+              "location": { "directory": "/home/dev/current" },
+              "data": { "sessionID": "ses_current" }
+            }
+            """.trimIndent()
+        )!!
+
+        assertEquals("/home/dev/current", envelope.directory)
+        val event = envelope.event as OcEvent.SessionIdle
+        assertEquals("ses_current", event.sessionId)
+    }
+
+    @Test
+    fun `current session status maps idle busy and retry`() {
+        val idle = parseV2Event(
+            """
+            {
+              "id": "evt_status_idle",
+              "created": 11,
+              "type": "session.status",
+              "location": { "directory": "/home/dev/current" },
+              "data": { "sessionID": "ses_current", "status": { "type": "idle" } }
+            }
+            """.trimIndent()
+        )!!
+        assertEquals("/home/dev/current", idle.directory)
+        assertEquals("ses_current", (idle.event as OcEvent.SessionIdle).sessionId)
+
+        val busy = parseV2Event(
+            """
+            {
+              "id": "evt_status_busy",
+              "created": 12,
+              "type": "session.status",
+              "data": { "sessionID": "ses_current", "status": { "type": "busy" } }
+            }
+            """.trimIndent()
+        )!!.event as OcEvent.SessionBusy
+        assertEquals("ses_current", busy.sessionId)
+
+        val retry = parseV2Event(
+            """
+            {
+              "id": "evt_status_retry",
+              "created": 13,
+              "type": "session.status",
+              "data": {
+                "sessionID": "ses_current",
+                "status": { "type": "retry", "attempt": 3, "message": "rate limited" }
+              }
+            }
+            """.trimIndent()
+        )!!.event as OcEvent.SessionRetrying
+        assertEquals("ses_current", retry.sessionId)
+        assertEquals(3, retry.attempt)
+        assertEquals("rate limited", retry.message)
+    }
+
+    @Test
+    fun `current session lifecycle with missing id or unknown status becomes Unknown`() {
+        val idleMissingId = parseV2Event(
+            """
+            { "id": "evt_bad_1", "created": 14, "type": "session.idle", "data": {} }
+            """.trimIndent()
+        )!!.event as OcEvent.Unknown
+        assertEquals("session.idle", idleMissingId.type)
+
+        val statusMissingId = parseV2Event(
+            """
+            { "id": "evt_bad_2", "created": 15, "type": "session.status",
+              "data": { "status": { "type": "idle" } } }
+            """.trimIndent()
+        )!!.event as OcEvent.Unknown
+        assertEquals("session.status", statusMissingId.type)
+
+        val unknownStatusType = parseV2Event(
+            """
+            { "id": "evt_bad_3", "created": 16, "type": "session.status",
+              "data": { "sessionID": "ses_current", "status": { "type": "compacting" } } }
+            """.trimIndent()
+        )!!.event as OcEvent.Unknown
+        assertEquals("session.status", unknownStatusType.type)
+
+        val missingStatus = parseV2Event(
+            """
+            { "id": "evt_bad_4", "created": 17, "type": "session.status",
+              "data": { "sessionID": "ses_current" } }
+            """.trimIndent()
+        )!!.event as OcEvent.Unknown
+        assertEquals("session.status", missingStatus.type)
+    }
+
+    @Test
     fun `session created renamed and deleted map to session events`() {
         val created = parseV2Event(
             """
