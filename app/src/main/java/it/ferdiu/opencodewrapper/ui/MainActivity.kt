@@ -196,7 +196,7 @@ class MainActivity : AppCompatActivity() {
                 startActivity(
                     Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                 )
-            }
+            }.onFailure { /* Best effort: some devices have no screen for this action. */ }
         }
     }
 
