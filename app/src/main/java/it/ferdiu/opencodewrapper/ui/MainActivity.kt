@@ -24,7 +24,6 @@ import androidx.core.content.ContextCompat
 import it.ferdiu.opencodewrapper.R
 import it.ferdiu.opencodewrapper.api.ApiVersionDetector
 import it.ferdiu.opencodewrapper.data.ServerConfig
-import it.ferdiu.opencodewrapper.data.ServerConfigStore
 import it.ferdiu.opencodewrapper.data.ServerProfileStore
 import it.ferdiu.opencodewrapper.databinding.ActivityMainBinding
 import it.ferdiu.opencodewrapper.notifications.SessionNotificationRegistry
@@ -39,9 +38,9 @@ import it.ferdiu.opencodewrapper.service.OpenCodeEventService
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
-    private lateinit var configStore: ServerConfigStore
     private lateinit var profileStore: ServerProfileStore
     private lateinit var notificationRegistry: SessionNotificationRegistry
+    private val activeServer = ActiveServerCache()
 
     /** Base URL the WebView was last loaded for; used to detect server switches. */
     private var loadedBaseUrl: String? = null
@@ -68,7 +67,6 @@ class MainActivity : AppCompatActivity() {
         WebViewDiagnostics.configure(applicationContext)
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        configStore = ServerConfigStore(this)
         profileStore = ServerProfileStore(this)
         notificationRegistry = SessionNotificationRegistry(this)
         setSupportActionBar(binding.toolbar)
@@ -92,7 +90,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        val config = configStore.get()
+        val activeProfile = profileStore.getActive()
+        val config = activeProfile?.toServerConfig()
+        activeServer.update(config, activeProfile?.id)
         if (config == null) {
             binding.emptyState.visibility = android.view.View.VISIBLE
             binding.webView.visibility = android.view.View.GONE
@@ -108,16 +108,19 @@ class MainActivity : AppCompatActivity() {
             }
             OpenCodeEventService.start(this)
         }
-        supportActionBar?.subtitle = profileStore.getActive()?.name
+        supportActionBar?.subtitle = activeProfile?.name
     }
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        val activeProfile = profileStore.getActive()
+        val config = activeProfile?.toServerConfig()
+        activeServer.update(config, activeProfile?.id)
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
-        notificationRegistry.dismissCompletionsFor(sessionId)
+        activeServer.profileId?.let { notificationRegistry.dismissCompletionsFor(it, sessionId) }
         val directory = intent.getStringExtra(EXTRA_DIRECTORY) ?: return
-        val config = configStore.get() ?: return
+        if (config == null) return
         navigateToSession(config, sessionId, directory)
     }
 
@@ -166,7 +169,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadServer(config: ServerConfig, sessionId: String?, directory: String?) {
-        if (sessionId != null) notificationRegistry.dismissCompletionsFor(sessionId)
+        if (sessionId != null) {
+            activeServer.profileId?.let { notificationRegistry.dismissCompletionsFor(it, sessionId) }
+        }
         val url = if (sessionId != null && directory != null) sessionUrl(config, sessionId, directory)
             else config.normalizedBaseUrl
         loadedBaseUrl = config.normalizedBaseUrl
@@ -174,15 +179,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Dismisses completion notifications when the WebView lands on a session
-     *  route of the configured server. Non-session or external URLs do nothing. */
+     *  route of the configured server. Non-session or external URLs do nothing.
+     *  Uses the cached active server/profile snapshot instead of reading
+     *  EncryptedSharedPreferences on this hot path. */
     private fun dismissNotificationsForVisitedUrl(url: String?) {
-        val baseUrl = configStore.get()?.normalizedBaseUrl ?: return
-        val sessionId = SessionUrlParser.sessionId(url, baseUrl) ?: return
-        notificationRegistry.dismissCompletionsFor(sessionId)
+        val target = activeServer.dismissalTarget(url) ?: return
+        notificationRegistry.dismissCompletionsFor(target.profileId, target.sessionId)
     }
 
     private fun navigateToSession(config: ServerConfig, sessionId: String, directory: String) {
-        configStore.setLastSessionId(sessionId)
+        profileStore.setLastSessionId(sessionId)
         loadedBaseUrl = config.normalizedBaseUrl
         binding.webView.loadUrl(sessionUrl(config, sessionId, directory))
     }

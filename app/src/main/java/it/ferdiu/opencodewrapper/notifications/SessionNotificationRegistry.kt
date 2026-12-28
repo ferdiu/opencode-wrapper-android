@@ -9,42 +9,49 @@ import kotlinx.serialization.json.Json
  * service, and uses them to dismiss completion notifications for a session
  * the user visits in the WebView - including its known subagent descendants.
  *
+ * Relationships are partitioned by the immutable `ServerProfile.id` of the
+ * active server so sessions learned for one profile can never dismiss
+ * notifications for another profile.
+ *
  * Only session IDs are stored, in a private SharedPreferences file; no
  * titles, messages, tokens, or directories are kept here.
  */
 class SessionNotificationRegistry internal constructor(
-    private val read: () -> String?,
-    private val write: (String) -> Unit,
+    private val read: (profileId: String) -> String?,
+    private val write: (profileId: String, encoded: String) -> Unit,
     private val cancelNotification: (Int) -> Unit,
 ) {
 
     constructor(context: Context) : this(
-        read = { prefs(context).getString(KEY_PARENTS, null) },
-        write = { encoded ->
-            prefs(context).edit().putString(KEY_PARENTS, encoded).apply()
+        read = { profileId -> prefs(context).getString(parentsKey(profileId), null) },
+        write = { profileId, encoded ->
+            prefs(context).edit().putString(parentsKey(profileId), encoded).apply()
         },
         cancelNotification = { notificationId ->
             NotificationHelper.cancelNotification(context.applicationContext, notificationId)
         },
     )
 
-    fun link(sessionId: String, parentId: String?) {
-        val index = currentIndex()
+    fun link(profileId: String, sessionId: String, parentId: String?) {
+        if (profileId.isBlank()) return
+        val index = currentIndex(profileId)
         index.link(sessionId, parentId)
-        persist(index)
+        persist(profileId, index)
     }
 
-    fun remove(sessionId: String) {
-        val index = currentIndex()
+    fun remove(profileId: String, sessionId: String) {
+        if (profileId.isBlank()) return
+        val index = currentIndex(profileId)
         index.remove(sessionId)
-        persist(index)
+        persist(profileId, index)
     }
 
     /** Cancels ONLY the completion (status) notifications for [sessionId] and
-     *  each known descendant. Error and prompt notifications stay untouched. */
-    fun dismissCompletionsFor(sessionId: String) {
-        if (sessionId.isBlank()) return
-        val index = currentIndex()
+     *  each known descendant within [profileId]. Error and prompt notifications
+     *  stay untouched. */
+    fun dismissCompletionsFor(profileId: String, sessionId: String) {
+        if (profileId.isBlank() || sessionId.isBlank()) return
+        val index = currentIndex(profileId)
         val sessions = buildSet {
             add(sessionId)
             addAll(index.descendantsOf(sessionId))
@@ -54,16 +61,21 @@ class SessionNotificationRegistry internal constructor(
         }
     }
 
-    private fun currentIndex(): SessionFamilyIndex =
-        SessionFamilyIndex(SessionRelationshipCodec.decode(read()))
+    private fun currentIndex(profileId: String): SessionFamilyIndex =
+        SessionFamilyIndex(SessionRelationshipCodec.decode(read(profileId)))
 
-    private fun persist(index: SessionFamilyIndex) {
-        write(SessionRelationshipCodec.encode(index.snapshot()))
+    private fun persist(profileId: String, index: SessionFamilyIndex) {
+        write(profileId, SessionRelationshipCodec.encode(index.snapshot()))
     }
 
     companion object {
         private const val PREFS_NAME = "session_notification_registry"
-        private const val KEY_PARENTS = "session_parents"
+        // Relationships are keyed by immutable ServerProfile.id. The old
+        // unscoped "session_parents" key is intentionally neither read nor
+        // migrated: pre-fix relationships must not poison any profile.
+        private const val KEY_PARENTS_PREFIX = "session_parents:"
+
+        internal fun parentsKey(profileId: String): String = "$KEY_PARENTS_PREFIX$profileId"
 
         private fun prefs(context: Context): SharedPreferences =
             context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)

@@ -17,7 +17,7 @@ import it.ferdiu.opencodewrapper.api.OcEvent
 import it.ferdiu.opencodewrapper.api.OpenCodeClient
 import it.ferdiu.opencodewrapper.api.SessionSnapshot
 import it.ferdiu.opencodewrapper.data.ServerConfig
-import it.ferdiu.opencodewrapper.data.ServerConfigStore
+import it.ferdiu.opencodewrapper.data.ServerProfileStore
 import it.ferdiu.opencodewrapper.notifications.NotificationHelper
 import it.ferdiu.opencodewrapper.notifications.NotificationRouter
 import it.ferdiu.opencodewrapper.notifications.SessionNotificationRegistry
@@ -43,7 +43,7 @@ import kotlinx.coroutines.flow.collect
  */
 class OpenCodeEventService : LifecycleService() {
 
-    private lateinit var configStore: ServerConfigStore
+    private lateinit var profileStore: ServerProfileStore
     private lateinit var notificationRouter: NotificationRouter
     private lateinit var notificationRegistry: SessionNotificationRegistry
     private val reconnectPolicy = ReconnectPolicy()
@@ -62,7 +62,7 @@ class OpenCodeEventService : LifecycleService() {
 
     override fun onCreate() {
         super.onCreate()
-        configStore = ServerConfigStore(this)
+        profileStore = ServerProfileStore(this)
         notificationRouter = NotificationRouter(this)
         notificationRegistry = SessionNotificationRegistry(this)
         NotificationHelper.ensureChannels(this)
@@ -93,12 +93,14 @@ class OpenCodeEventService : LifecycleService() {
     private fun startEventLoop() {
         lifecycleScope.launch {
             while (true) {
-                val config = configStore.get()
-                if (config == null) {
+                val profile = profileStore.getActive()
+                if (profile == null) {
                     updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_offline))
                     delay(5_000.milliseconds)
                     continue
                 }
+                val profileId = profile.id
+                val config = profile.toServerConfig()
 
                 // Detection is cached per base URL, so reconnects don't re-probe.
                 val client: OpenCodeClient = try {
@@ -115,14 +117,14 @@ class OpenCodeEventService : LifecycleService() {
                 // Recovery pass: catch up on anything that might have
                 // happened while we weren't connected (first loop iteration,
                 // or right after a dropped connection).
-                runRecoveryPass(client)
+                runRecoveryPass(client, profileId)
 
                 // The status is not touched here: onStartCommand already posts
                 // "Connecting…" for a cold start, and retries are labelled
                 // "Reconnecting…" after the stream drops. Only the onConnected
                 // callback below upgrades the text, so it can never claim
                 // "connected" while the stream is down.
-                val outcome = runEventStream(client, config) {
+                val outcome = runEventStream(client, config, profileId) {
                     updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_connected))
                 }
                 if (!outcome.ended) return@launch // service was stopped
@@ -154,6 +156,7 @@ class OpenCodeEventService : LifecycleService() {
     private suspend fun runEventStream(
         client: OpenCodeClient,
         config: ServerConfig,
+        profileId: String,
         onConnected: () -> Unit,
     ): StreamOutcome {
         val startedAt = SystemClock.elapsedRealtime()
@@ -167,7 +170,7 @@ class OpenCodeEventService : LifecycleService() {
                         onConnected()
                     }
                     sawEvent = true
-                    routeEvent(client, envelope)
+                    routeEvent(client, envelope, profileId)
                 }
                 .catch { e -> Log.w(TAG, "Event stream error", e) }
                 .collect()
@@ -194,11 +197,11 @@ class OpenCodeEventService : LifecycleService() {
      *  `session.renamed` can land AFTER `session.execution.succeeded` - and
      *  sessions that existed before we connected never announce a title at
      *  all. One extra REST call only in the unknown-title case. */
-    private suspend fun routeEvent(client: OpenCodeClient, envelope: OcEnvelope) {
+    private suspend fun routeEvent(client: OpenCodeClient, envelope: OcEnvelope, profileId: String) {
         val event = envelope.event
         when (event) {
-            is OcEvent.SessionUpdated -> event.parentId?.let { notificationRegistry.link(event.sessionId, it) }
-            is OcEvent.SessionDeleted -> notificationRegistry.remove(event.sessionId)
+            is OcEvent.SessionUpdated -> event.parentId?.let { notificationRegistry.link(profileId, event.sessionId, it) }
+            is OcEvent.SessionDeleted -> notificationRegistry.remove(profileId, event.sessionId)
             else -> Unit
         }
         val sessionId = when (event) {
@@ -208,7 +211,7 @@ class OpenCodeEventService : LifecycleService() {
         }
         if (sessionId != null && notificationRouter.needsTitle(sessionId)) {
             val snapshot = runCatching { client.getSessionSnapshot(sessionId) }.getOrNull()
-            snapshot?.let { rememberRelationship(it) }
+            snapshot?.let { rememberRelationship(it, profileId) }
             val title = snapshot?.title
             if (title != null) {
                 notificationRouter.onEvent(OcEvent.SessionUpdated(sessionId, title), envelope.directory)
@@ -219,18 +222,18 @@ class OpenCodeEventService : LifecycleService() {
 
     /** Records the parent/child relationship carried by a session snapshot.
      *  Best effort: snapshots of root sessions simply have no parent. */
-    private fun rememberRelationship(snapshot: SessionSnapshot) {
-        snapshot.parentId?.let { notificationRegistry.link(snapshot.id, it) }
+    private fun rememberRelationship(snapshot: SessionSnapshot, profileId: String) {
+        snapshot.parentId?.let { notificationRegistry.link(profileId, snapshot.id, it) }
     }
 
-    private suspend fun runRecoveryPass(client: OpenCodeClient) {
+    private suspend fun runRecoveryPass(client: OpenCodeClient, profileId: String) {
         withContext(NonCancellable) {
             runCatching {
                 val sessions = client.listActiveSessions()
                 for (s in sessions) {
-                    rememberRelationship(s)
+                    rememberRelationship(s, profileId)
                     notificationRouter.onRecoveredStatus(s.id, s.statusType)
-                    recoverPendingRequests(client, s.id)
+                    recoverPendingRequests(client, s.id, profileId)
                 }
             }.onFailure { e -> Log.w(TAG, "Recovery pass failed: ${e.message}") }
         }
@@ -241,7 +244,7 @@ class OpenCodeEventService : LifecycleService() {
      *  is still posted (and its actions can reply). The listings return empty
      *  on failure, so a broken endpoint never aborts the status replay for
      *  later sessions. */
-    private suspend fun recoverPendingRequests(client: OpenCodeClient, sessionId: String) {
+    private suspend fun recoverPendingRequests(client: OpenCodeClient, sessionId: String, profileId: String) {
         // A SessionSnapshot carries no directory, so the recovery pass cannot
         // scope v1 calls to the session's project instance and passes null
         // (v2's session-scoped endpoints need none). LIMIT: a v1 reply from a
@@ -250,7 +253,7 @@ class OpenCodeEventService : LifecycleService() {
         // default instance and a non-default request may 404.
         if (notificationRouter.needsTitle(sessionId)) {
             val snapshot = runCatching { client.getSessionSnapshot(sessionId) }.getOrNull()
-            snapshot?.let { rememberRelationship(it) }
+            snapshot?.let { rememberRelationship(it, profileId) }
             val title = snapshot?.title
             if (title != null) {
                 notificationRouter.onEvent(OcEvent.SessionUpdated(sessionId, title))
