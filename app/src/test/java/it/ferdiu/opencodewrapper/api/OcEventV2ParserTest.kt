@@ -304,6 +304,7 @@ class OcEventV2ParserTest {
         )!!.event as OcEvent.SessionUpdated
         assertEquals("ses_2", created.sessionId)
         assertEquals("Fix login", created.title)
+        assertNull(created.parentId)
 
         val renamed = parseV2Event(
             """
@@ -312,6 +313,17 @@ class OcEventV2ParserTest {
             """.trimIndent()
         )!!.event as OcEvent.SessionUpdated
         assertEquals("Fix login bug", renamed.title)
+        assertNull(renamed.parentId)
+
+        val updated = parseV2Event(
+            """
+            { "id": "evt_10b", "created": 6, "type": "session.updated",
+              "data": { "sessionID": "ses_2", "title": "Fix login bug" } }
+            """.trimIndent()
+        )!!.event as OcEvent.SessionUpdated
+        assertEquals("ses_2", updated.sessionId)
+        assertEquals("Fix login bug", updated.title)
+        assertNull(updated.parentId)
 
         val deleted = parseV2Event(
             """
@@ -319,6 +331,53 @@ class OcEventV2ParserTest {
             """.trimIndent()
         )!!.event as OcEvent.SessionDeleted
         assertEquals("ses_2", deleted.sessionId)
+    }
+
+    @Test
+    fun `current v2 session created captures top level parent id`() {
+        val created = parseV2Event(
+            """
+            {
+              "id": "evt_created_child",
+              "created": 18,
+              "type": "session.created",
+              "location": { "directory": "/home/dev/current" },
+              "data": {
+                "sessionID": "ses_child",
+                "parentID": "ses_parent",
+                "location": { "directory": "/home/dev/current" },
+                "projectID": "proj_1",
+                "title": "Subagent task"
+              }
+            }
+            """.trimIndent()
+        )!!.event as OcEvent.SessionUpdated
+        assertEquals("ses_child", created.sessionId)
+        assertEquals("Subagent task", created.title)
+        assertEquals("ses_parent", created.parentId)
+    }
+
+    @Test
+    fun `v2 session lifecycle tolerates explicit null parent id and info compatibility shape`() {
+        val directNull = parseV2Event(
+            """
+            { "id": "evt_14", "created": 19, "type": "session.created",
+              "data": { "sessionID": "ses_root", "title": "Root", "parentID": null } }
+            """.trimIndent()
+        )!!.event as OcEvent.SessionUpdated
+        assertEquals("ses_root", directNull.sessionId)
+        assertEquals("Root", directNull.title)
+        assertNull(directNull.parentId)
+
+        val updatedInfo = parseV2Event(
+            """
+            { "id": "evt_15", "created": 20, "type": "session.updated",
+              "data": { "info": { "id": "ses_child", "title": "Updated", "parentID": "ses_parent" } } }
+            """.trimIndent()
+        )!!.event as OcEvent.SessionUpdated
+        assertEquals("ses_child", updatedInfo.sessionId)
+        assertEquals("Updated", updatedInfo.title)
+        assertEquals("ses_parent", updatedInfo.parentId)
     }
 
     @Test

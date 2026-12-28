@@ -120,6 +120,8 @@ data class SessionSnapshot(
     val id: String,
     val title: String?,
     val statusType: String, // "idle" | "busy" | "retry" | "unknown"
+    /** Parent session id when this is a subagent session, else null. */
+    val parentId: String? = null,
 )
 
 data class OcProject(

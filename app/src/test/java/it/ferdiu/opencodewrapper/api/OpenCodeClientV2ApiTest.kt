@@ -163,7 +163,7 @@ class OpenCodeClientV2ApiTest {
         server.enqueue(MockResponse().setBody(
             """
             { "data": [
-              { "id": "ses_1", "title": "Fix login", "projectID": "p",
+              { "id": "ses_1", "title": "Fix login", "projectID": "p", "parentID": null,
                 "location": { "directory": "/home/dev/shop-api" }, "time": { "created": 1, "updated": 200 } },
               { "id": "ses_sub", "parentID": "ses_1", "projectID": "p",
                 "location": { "directory": "/home/dev/shop-api" }, "time": { "created": 1, "updated": 2 } },
@@ -300,5 +300,44 @@ class OpenCodeClientV2ApiTest {
     fun `snapshot null on http error`() = runTest {
         server.enqueue(MockResponse().setResponseCode(404))
         assertNull(client().getSessionSnapshot("ses_x"))
+    }
+
+    @Test
+    fun `session snapshot maps parent id and tolerates json nulls`() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """
+            { "data": { "id": "ses_child", "title": "Sub task", "parentID": "ses_parent",
+              "projectID": "p", "location": { "directory": "/home/dev/shop-api" },
+              "time": { "created": 1, "updated": 2, "busy": 3 } } }
+            """.trimIndent()
+        ))
+        assertEquals(
+            SessionSnapshot("ses_child", "Sub task", "busy", "ses_parent"),
+            client().getSessionSnapshot("ses_child"),
+        )
+
+        server.enqueue(MockResponse().setBody(
+            """
+            { "data": { "id": "ses_root", "title": null, "parentID": null,
+              "projectID": "p", "location": { "directory": "/home/dev/shop-api" },
+              "time": { "created": 1, "updated": 2, "busy": 3, "idle": 4 } } }
+            """.trimIndent()
+        ))
+        assertEquals(
+            SessionSnapshot("ses_root", null, "idle", null),
+            client().getSessionSnapshot("ses_root"),
+        )
+
+        server.enqueue(MockResponse().setBody(
+            """
+            { "data": { "id": "ses_legacy", "projectID": "p",
+              "location": { "directory": "/" },
+              "time": { "created": 1, "updated": 2 } } }
+            """.trimIndent()
+        ))
+        assertEquals(
+            SessionSnapshot("ses_legacy", null, "idle", null),
+            client().getSessionSnapshot("ses_legacy"),
+        )
     }
 }

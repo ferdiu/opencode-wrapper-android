@@ -434,8 +434,13 @@ class OpenCodeClientV2(
 
     private fun sessionSnapshotFromInfo(obj: JsonObject): SessionSnapshot {
         val id = obj["id"]?.jsonPrimitive?.content ?: error("missing session id")
-        val title = runCatching { obj["title"]?.jsonPrimitive?.content }.getOrNull()
-        return SessionSnapshot(id, title, statusTypeFromTime(obj["time"] as? JsonObject))
+        val title = runCatching {
+            obj["title"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
+        }.getOrNull()
+        val parentId = runCatching {
+            obj["parentID"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
+        }.getOrNull()
+        return SessionSnapshot(id, title, statusTypeFromTime(obj["time"] as? JsonObject), parentId)
     }
 
     /** busy when an execution is running (time.busy newer than time.idle). */

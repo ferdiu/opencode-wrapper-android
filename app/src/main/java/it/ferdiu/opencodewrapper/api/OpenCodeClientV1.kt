@@ -447,11 +447,16 @@ class OpenCodeClientV1(
         val id = obj["id"]?.jsonPrimitive?.content
             ?: obj["sessionID"]?.jsonPrimitive?.content
             ?: error("missing session id")
-        val title = runCatching { obj["title"]?.jsonPrimitive?.content }.getOrNull()
+        val title = runCatching {
+            obj["title"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
+        }.getOrNull()
+        val parentId = runCatching {
+            obj["parentID"]?.takeIf { it !is JsonNull }?.jsonPrimitive?.content
+        }.getOrNull()
         val statusType = runCatching {
             (obj["status"]?.jsonObject?.get("type") as? kotlinx.serialization.json.JsonPrimitive)?.content
         }.getOrNull() ?: "unknown"
-        return SessionSnapshot(id, title, statusType)
+        return SessionSnapshot(id, title, statusType, parentId)
     }
 
     private fun authedRequest(url: String): Request.Builder {

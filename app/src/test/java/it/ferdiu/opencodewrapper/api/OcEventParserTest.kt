@@ -3,6 +3,7 @@ package it.ferdiu.opencodewrapper.api
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -217,5 +218,48 @@ class OcEventParserTest {
         )
         assertTrue(event is OcEvent.SessionDeleted)
         assertEquals("ses_8", (event as OcEvent.SessionDeleted).sessionId)
+    }
+
+    @Test
+    fun `session created and updated parse optional parent id from info`() {
+        for (type in listOf("session.created", "session.updated")) {
+            val event = parse(
+                """
+                { "type": "$type",
+                  "properties": {
+                    "sessionID": "ses_child",
+                    "info": { "id": "ses_child", "title": "Sub task", "parentID": "ses_parent" }
+                  } }
+                """.trimIndent()
+            )
+            assertTrue(event is OcEvent.SessionUpdated)
+            event as OcEvent.SessionUpdated
+            assertEquals("ses_child", event.sessionId)
+            assertEquals("Sub task", event.title)
+            assertEquals("ses_parent", event.parentId)
+        }
+    }
+
+    @Test
+    fun `session created and updated tolerate missing or null parent id`() {
+        val missing = parse(
+            """
+            { "type": "session.created",
+              "properties": { "info": { "id": "ses_root", "title": "Root" } } }
+            """.trimIndent()
+        ) as OcEvent.SessionUpdated
+        assertEquals("ses_root", missing.sessionId)
+        assertEquals("Root", missing.title)
+        assertNull(missing.parentId)
+
+        val explicitNull = parse(
+            """
+            { "type": "session.updated",
+              "properties": { "info": { "id": "ses_root", "title": "Renamed", "parentID": null } } }
+            """.trimIndent()
+        ) as OcEvent.SessionUpdated
+        assertEquals("ses_root", explicitNull.sessionId)
+        assertEquals("Renamed", explicitNull.title)
+        assertNull(explicitNull.parentId)
     }
 }

@@ -27,6 +27,7 @@ import it.ferdiu.opencodewrapper.data.ServerConfig
 import it.ferdiu.opencodewrapper.data.ServerConfigStore
 import it.ferdiu.opencodewrapper.data.ServerProfileStore
 import it.ferdiu.opencodewrapper.databinding.ActivityMainBinding
+import it.ferdiu.opencodewrapper.notifications.SessionNotificationRegistry
 import it.ferdiu.opencodewrapper.service.OpenCodeEventService
 
 /**
@@ -40,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var configStore: ServerConfigStore
     private lateinit var profileStore: ServerProfileStore
+    private lateinit var notificationRegistry: SessionNotificationRegistry
 
     /** Base URL the WebView was last loaded for; used to detect server switches. */
     private var loadedBaseUrl: String? = null
@@ -66,6 +68,7 @@ class MainActivity : AppCompatActivity() {
         setContentView(binding.root)
         configStore = ServerConfigStore(this)
         profileStore = ServerProfileStore(this)
+        notificationRegistry = SessionNotificationRegistry(this)
         setSupportActionBar(binding.toolbar)
 
         setupWebView()
@@ -110,6 +113,7 @@ class MainActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         val sessionId = intent.getStringExtra(EXTRA_SESSION_ID) ?: return
+        notificationRegistry.dismissCompletionsFor(sessionId)
         val directory = intent.getStringExtra(EXTRA_DIRECTORY) ?: return
         val config = configStore.get() ?: return
         navigateToSession(config, sessionId, directory)
@@ -140,12 +144,14 @@ class MainActivity : AppCompatActivity() {
             override fun onPageFinished(view: WebView, url: String?) {
                 binding.progressBar.visibility = android.view.View.GONE
                 refreshWebViewBackState()
+                dismissNotificationsForVisitedUrl(url)
             }
 
             override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
                 // Fires on every new history entry, including SPA pushState
                 // navigations that never trigger onPageFinished.
                 refreshWebViewBackState()
+                dismissNotificationsForVisitedUrl(url)
             }
         }
 
@@ -158,10 +164,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadServer(config: ServerConfig, sessionId: String?, directory: String?) {
+        if (sessionId != null) notificationRegistry.dismissCompletionsFor(sessionId)
         val url = if (sessionId != null && directory != null) sessionUrl(config, sessionId, directory)
             else config.normalizedBaseUrl
         loadedBaseUrl = config.normalizedBaseUrl
         binding.webView.loadUrl(url)
+    }
+
+    /** Dismisses completion notifications when the WebView lands on a session
+     *  route of the configured server. Non-session or external URLs do nothing. */
+    private fun dismissNotificationsForVisitedUrl(url: String?) {
+        val baseUrl = configStore.get()?.normalizedBaseUrl ?: return
+        val sessionId = SessionUrlParser.sessionId(url, baseUrl) ?: return
+        notificationRegistry.dismissCompletionsFor(sessionId)
     }
 
     private fun navigateToSession(config: ServerConfig, sessionId: String, directory: String) {

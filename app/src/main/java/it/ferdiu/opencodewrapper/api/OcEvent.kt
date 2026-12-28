@@ -1,6 +1,7 @@
 package it.ferdiu.opencodewrapper.api
 
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
@@ -56,7 +57,11 @@ sealed class OcEvent {
 
     data class SessionDeleted(val sessionId: String) : OcEvent()
 
-    data class SessionUpdated(val sessionId: String, val title: String?) : OcEvent()
+    data class SessionUpdated(
+        val sessionId: String,
+        val title: String?,
+        val parentId: String? = null,
+    ) : OcEvent()
 
     /** Anything we don't have a specific case for - kept so future OpenCode
      *  versions don't silently break the connection, just the notification
@@ -179,7 +184,7 @@ object OcEventParser {
             "session.updated", "session.created" -> {
                 val info = props["info"]?.jsonObject ?: return OcEvent.Unknown(type, json)
                 val sid = info.stringOrNull("id") ?: return OcEvent.Unknown(type, json)
-                OcEvent.SessionUpdated(sid, info.stringOrNull("title"))
+                OcEvent.SessionUpdated(sid, info.stringOrNull("title"), info.stringOrNull("parentID"))
             }
 
             else -> OcEvent.Unknown(type, json)
@@ -297,11 +302,25 @@ object OcEventParser {
                 OcEvent.SessionDeleted(sid)
             }
 
-            // v2 schemas: created = { sessionID, title?, … }, renamed =
-            // { sessionID, title }.
-            "session.created", "session.renamed" -> {
-                val sid = props.stringOrNull("sessionID") ?: return OcEvent.Unknown(type, json)
-                OcEvent.SessionUpdated(sid, props.stringOrNull("title"))
+            // v2 schemas: created = { sessionID, parentID?, title?, … },
+            // renamed = { sessionID, title }. `session.updated` and a nested
+            // `info` object are accepted for compatibility with older/alias
+            // event shapes.
+            "session.created", "session.renamed", "session.updated" -> {
+                val nestedInfo = props["info"] as? JsonObject
+                val source = if (props.stringOrNull("sessionID") != null) {
+                    props
+                } else {
+                    nestedInfo ?: return OcEvent.Unknown(type, json)
+                }
+                val sid = source.stringOrNull("sessionID")
+                    ?: source.stringOrNull("id")
+                    ?: return OcEvent.Unknown(type, json)
+                OcEvent.SessionUpdated(
+                    sid,
+                    source.stringOrNull("title"),
+                    source.stringOrNull("parentID"),
+                )
             }
 
             else -> OcEvent.Unknown(type, json)
@@ -325,7 +344,8 @@ object OcEventParser {
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
 }
 
-private fun JsonPrimitive.contentOrNullSafe(): String? = runCatching { content }.getOrNull()
+private fun JsonPrimitive.contentOrNullSafe(): String? =
+    if (this is JsonNull) null else runCatching { content }.getOrNull()
 
 private fun JsonObject.stringOrNull(key: String): String? =
     (this[key] as? JsonPrimitive)?.contentOrNullSafe()

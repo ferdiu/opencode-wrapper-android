@@ -15,10 +15,12 @@ import it.ferdiu.opencodewrapper.api.ApiVersionException
 import it.ferdiu.opencodewrapper.api.OcEnvelope
 import it.ferdiu.opencodewrapper.api.OcEvent
 import it.ferdiu.opencodewrapper.api.OpenCodeClient
+import it.ferdiu.opencodewrapper.api.SessionSnapshot
 import it.ferdiu.opencodewrapper.data.ServerConfig
 import it.ferdiu.opencodewrapper.data.ServerConfigStore
 import it.ferdiu.opencodewrapper.notifications.NotificationHelper
 import it.ferdiu.opencodewrapper.notifications.NotificationRouter
+import it.ferdiu.opencodewrapper.notifications.SessionNotificationRegistry
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
@@ -43,6 +45,7 @@ class OpenCodeEventService : LifecycleService() {
 
     private lateinit var configStore: ServerConfigStore
     private lateinit var notificationRouter: NotificationRouter
+    private lateinit var notificationRegistry: SessionNotificationRegistry
     private val reconnectPolicy = ReconnectPolicy()
 
     private var running = false
@@ -61,6 +64,7 @@ class OpenCodeEventService : LifecycleService() {
         super.onCreate()
         configStore = ServerConfigStore(this)
         notificationRouter = NotificationRouter(this)
+        notificationRegistry = SessionNotificationRegistry(this)
         NotificationHelper.ensureChannels(this)
     }
 
@@ -192,13 +196,20 @@ class OpenCodeEventService : LifecycleService() {
      *  all. One extra REST call only in the unknown-title case. */
     private suspend fun routeEvent(client: OpenCodeClient, envelope: OcEnvelope) {
         val event = envelope.event
+        when (event) {
+            is OcEvent.SessionUpdated -> event.parentId?.let { notificationRegistry.link(event.sessionId, it) }
+            is OcEvent.SessionDeleted -> notificationRegistry.remove(event.sessionId)
+            else -> Unit
+        }
         val sessionId = when (event) {
             is OcEvent.SessionIdle -> event.sessionId
             is OcEvent.SessionError -> event.sessionId
             else -> null
         }
         if (sessionId != null && notificationRouter.needsTitle(sessionId)) {
-            val title = runCatching { client.getSessionSnapshot(sessionId)?.title }.getOrNull()
+            val snapshot = runCatching { client.getSessionSnapshot(sessionId) }.getOrNull()
+            snapshot?.let { rememberRelationship(it) }
+            val title = snapshot?.title
             if (title != null) {
                 notificationRouter.onEvent(OcEvent.SessionUpdated(sessionId, title), envelope.directory)
             }
@@ -206,11 +217,18 @@ class OpenCodeEventService : LifecycleService() {
         notificationRouter.onEvent(event, envelope.directory)
     }
 
+    /** Records the parent/child relationship carried by a session snapshot.
+     *  Best effort: snapshots of root sessions simply have no parent. */
+    private fun rememberRelationship(snapshot: SessionSnapshot) {
+        snapshot.parentId?.let { notificationRegistry.link(snapshot.id, it) }
+    }
+
     private suspend fun runRecoveryPass(client: OpenCodeClient) {
         withContext(NonCancellable) {
             runCatching {
                 val sessions = client.listActiveSessions()
                 for (s in sessions) {
+                    rememberRelationship(s)
                     notificationRouter.onRecoveredStatus(s.id, s.statusType)
                     recoverPendingRequests(client, s.id)
                 }
@@ -231,7 +249,9 @@ class OpenCodeEventService : LifecycleService() {
         // is learned from a live event - until then the server resolves the
         // default instance and a non-default request may 404.
         if (notificationRouter.needsTitle(sessionId)) {
-            val title = runCatching { client.getSessionSnapshot(sessionId)?.title }.getOrNull()
+            val snapshot = runCatching { client.getSessionSnapshot(sessionId) }.getOrNull()
+            snapshot?.let { rememberRelationship(it) }
+            val title = snapshot?.title
             if (title != null) {
                 notificationRouter.onEvent(OcEvent.SessionUpdated(sessionId, title))
             }

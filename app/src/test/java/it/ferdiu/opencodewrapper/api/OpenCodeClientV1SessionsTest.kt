@@ -65,7 +65,7 @@ class OpenCodeClientV1SessionsTest {
             [
               { "id": "ses_sub", "title": "Sub task", "directory": "/home/dev/shop-api", "parentID": "ses_parent" },
               { "id": "ses_arch", "title": "Old work", "directory": "/home/dev/shop-api", "time": { "updated": 1, "archived": 2 } },
-              { "id": "ses_clean", "title": "Fix login bug", "directory": "/home/dev/shop-api", "time": { "updated": 3 } }
+              { "id": "ses_clean", "title": "Fix login bug", "directory": "/home/dev/shop-api", "parentID": null, "time": { "updated": 3 } }
             ]
             """.trimIndent()
         ))
@@ -233,5 +233,41 @@ class OpenCodeClientV1SessionsTest {
     fun `pending questions empty on malformed body`() = runTest {
         server.enqueue(MockResponse().setBody("not json"))
         assertEquals(emptyList<PendingQuestion>(), client().listPendingQuestions("ses_1", null))
+    }
+
+    @Test
+    fun `session snapshot maps parent id and tolerates json nulls`() = runTest {
+        server.enqueue(MockResponse().setBody(
+            """
+            { "id": "ses_child", "title": "Sub task", "parentID": "ses_parent",
+              "status": { "type": "busy" } }
+            """.trimIndent()
+        ))
+        assertEquals(
+            SessionSnapshot("ses_child", "Sub task", "busy", "ses_parent"),
+            client().getSessionSnapshot("ses_child"),
+        )
+
+        server.enqueue(MockResponse().setBody(
+            """
+            { "id": "ses_root", "title": null, "parentID": null,
+              "status": { "type": "idle" } }
+            """.trimIndent()
+        ))
+        assertEquals(
+            SessionSnapshot("ses_root", null, "idle", null),
+            client().getSessionSnapshot("ses_root"),
+        )
+
+        server.enqueue(MockResponse().setBody(
+            """
+            { "id": "ses_legacy", "title": "No parent field",
+              "status": { "type": "retry" } }
+            """.trimIndent()
+        ))
+        assertEquals(
+            SessionSnapshot("ses_legacy", "No parent field", "retry", null),
+            client().getSessionSnapshot("ses_legacy"),
+        )
     }
 }
