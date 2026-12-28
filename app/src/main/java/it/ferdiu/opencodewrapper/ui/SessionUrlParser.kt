@@ -73,7 +73,7 @@ object SessionUrlParser {
         if (trimmed.isEmpty()) return emptyList()
         return trimmed.split('/').map { segment ->
             runCatching {
-                URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8)
+                URLDecoder.decode(segment.replace("+", "%2B"), StandardCharsets.UTF_8.name())
             }.getOrNull() ?: return null
         }
     }
