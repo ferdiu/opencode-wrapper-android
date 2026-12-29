@@ -10,8 +10,6 @@ import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
-import it.ferdiu.opencodewrapper.api.ApiVersionDetector
-import it.ferdiu.opencodewrapper.api.ApiVersionException
 import it.ferdiu.opencodewrapper.api.OcEnvelope
 import it.ferdiu.opencodewrapper.api.OcEvent
 import it.ferdiu.opencodewrapper.api.OpenCodeClient
@@ -103,15 +101,30 @@ class OpenCodeEventService : LifecycleService() {
                 val config = profile.toServerConfig()
 
                 // Detection is cached per base URL, so reconnects don't re-probe.
-                val client: OpenCodeClient = try {
-                    ApiVersionDetector.clientFor(config)
-                } catch (e: ApiVersionException) {
-                    // Strict-v2 profile on a non-v2 server: surface it and
-                    // stop the connection loop for this server instead of
-                    // retry-flooding (the loop restarts with the service).
-                    Log.w(TAG, "Server rejected: ${e.message}")
-                    updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_not_v2_server))
-                    return@launch
+                val client: OpenCodeClient = when (val resolution = resolveClientFor(config)) {
+                    is ClientForOutcome.Ready -> resolution.client
+                    is ClientForOutcome.TerminalRejection -> {
+                        // Strict-v2 profile on a non-v2 server: surface it and
+                        // stop the connection loop for this server instead of
+                        // retry-flooding (the loop restarts with the service).
+                        Log.w(TAG, "Server rejected as not OpenCode 2.x (${resolution.error.javaClass.simpleName})")
+                        updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_not_v2_server))
+                        return@launch
+                    }
+                    is ClientForOutcome.RetryableFailure -> {
+                        // Transport failure (TLS handshake, timeout, reset): the
+                        // server may simply be unreachable right now, so retry
+                        // with the same backoff as a dropped event stream.
+                        val delayMs = reconnectPolicy.nextDelayMs()
+                        Log.w(
+                            TAG,
+                            "API detection failed (${resolution.error.javaClass.simpleName}); " +
+                                "reconnecting in ${delayMs}ms (attempt ${reconnectPolicy.currentAttempt})",
+                        )
+                        updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_reconnecting))
+                        delay(delayMs.milliseconds)
+                        continue
+                    }
                 }
 
                 // Recovery pass: catch up on anything that might have

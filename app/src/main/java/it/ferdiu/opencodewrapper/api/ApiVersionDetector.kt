@@ -59,6 +59,10 @@ object ApiVersionDetector {
         .retryOnConnectionFailure(false)
         .build()
 
+    /** Call factory for the probe. Internal so unit tests can inject a
+     *  failing transport (e.g. a TLS handshake error) without a live server. */
+    internal var probeCallFactory: Call.Factory = probeHttp
+
     /** Last detection result for [baseUrl], or null when not probed yet or
      *  the cached result has expired ([cacheTtlMillis]). */
     fun cached(baseUrl: String): ServerApi? = cache[baseUrl.trimEnd('/')].let { entry ->
@@ -152,7 +156,7 @@ object ApiVersionDetector {
                 builder.header("Authorization", raw.trim())
             }
         }
-        val body = executeAsync(probeHttp, builder.build()).use { resp ->
+        val body = executeAsync(probeCallFactory, builder.build()).use { resp ->
             if (!resp.isSuccessful) return ServerApi.V1
             resp.body.string()
         }
@@ -162,9 +166,9 @@ object ApiVersionDetector {
         return if (version != null) ServerApi.V2 else ServerApi.V1
     }
 
-    private suspend fun executeAsync(http: OkHttpClient, request: Request): Response =
+    private suspend fun executeAsync(factory: Call.Factory, request: Request): Response =
         suspendCancellableCoroutine { cont ->
-            val call = http.newCall(request)
+            val call = factory.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
                 override fun onFailure(call: Call, e: IOException) {
