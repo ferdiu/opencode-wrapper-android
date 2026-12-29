@@ -2,6 +2,7 @@ package it.ferdiu.opencodewrapper.api
 
 import it.ferdiu.opencodewrapper.data.ServerConfig
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -20,7 +21,11 @@ class OpenCodeClientV1SessionsTest {
     @After fun tearDown() = server.shutdown()
 
     private fun client(): OpenCodeClientV1 =
-        OpenCodeClientV1(ServerConfig(baseUrl = server.url("/").toString().trimEnd('/'), authHeaderValue = null))
+        OpenCodeClientV1(
+            ServerConfig(baseUrl = server.url("/").toString().trimEnd('/'), authHeaderValue = null),
+            rest = OkHttpClient(),
+            sse = OkHttpClient(),
+        )
 
     @Test
     fun `list projects maps id worktree and basename label`() = runTest {

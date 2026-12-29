@@ -2,6 +2,7 @@ package it.ferdiu.opencodewrapper.api
 
 import it.ferdiu.opencodewrapper.data.ServerConfig
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
@@ -22,7 +23,11 @@ class OpenCodeClientV2ApiTest {
     @After fun tearDown() = server.shutdown()
 
     private fun client(): OpenCodeClientV2 =
-        OpenCodeClientV2(ServerConfig(baseUrl = server.url("/").toString().trimEnd('/'), authHeaderValue = null))
+        OpenCodeClientV2(
+            ServerConfig(baseUrl = server.url("/").toString().trimEnd('/'), authHeaderValue = null),
+            rest = OkHttpClient(),
+            sse = OkHttpClient(),
+        )
 
     @Test
     fun `health check true only on 200 with parseable version`() = runTest {

@@ -1,11 +1,12 @@
 package it.ferdiu.opencodewrapper.service
 
+import it.ferdiu.opencodewrapper.OpenCodeApp
 import it.ferdiu.opencodewrapper.api.ApiVersionDetector
 import it.ferdiu.opencodewrapper.api.ApiVersionException
+import it.ferdiu.opencodewrapper.api.OpenCodeHttpFactories
 import it.ferdiu.opencodewrapper.data.ServerConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
-import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -24,17 +25,18 @@ import javax.net.ssl.SSLHandshakeException
 class ClientResolutionTest {
 
     private lateinit var server: MockWebServer
-    private lateinit var originalCallFactory: Call.Factory
 
     @Before fun setUp() {
         server = MockWebServer()
         server.start()
-        originalCallFactory = ApiVersionDetector.probeCallFactory
+        OpenCodeApp.installTestFactories(
+            OpenCodeHttpFactories(OkHttpClient(), OkHttpClient(), OkHttpClient()),
+        )
         ApiVersionDetector.invalidate()
     }
 
     @After fun tearDown() {
-        ApiVersionDetector.probeCallFactory = originalCallFactory
+        OpenCodeApp.clearTestFactories()
         ApiVersionDetector.invalidate()
         server.shutdown()
     }
@@ -50,9 +52,15 @@ class ClientResolutionTest {
 
     @Test
     fun `tls handshake failure is classified retryable and not cached`() = runTest {
-        ApiVersionDetector.probeCallFactory = OkHttpClient.Builder()
-            .addInterceptor { throw SSLHandshakeException("handshake failed") }
-            .build()
+        OpenCodeApp.installTestFactories(
+            OpenCodeHttpFactories(
+                probe = OkHttpClient.Builder()
+                    .addInterceptor { throw SSLHandshakeException("handshake failed") }
+                    .build(),
+                rest = OkHttpClient(),
+                sse = OkHttpClient(),
+            ),
+        )
 
         val outcome = resolveClientFor(config(baseUrl = "https://localhost:1"))
 

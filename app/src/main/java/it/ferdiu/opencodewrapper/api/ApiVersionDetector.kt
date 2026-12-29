@@ -1,5 +1,6 @@
 package it.ferdiu.opencodewrapper.api
 
+import it.ferdiu.opencodewrapper.OpenCodeApp
 import it.ferdiu.opencodewrapper.data.ServerConfig
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.json.Json
@@ -7,35 +8,41 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Call
 import okhttp3.Callback
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 /** The server rejected the 2.x probe while the profile forbids v1 fallback. */
-class ApiVersionException(message: String) : IOException(message)
+open class ApiVersionException(message: String) : IOException(message)
+
+/**
+ * The server configuration cannot be probed safely (for example a 3xx
+ * redirect, which API traffic never follows). Not evidence of a V1 server.
+ */
+class ApiConfigurationException(message: String) : ApiVersionException(message)
 
 /**
  * Picks the right [OpenCodeClient] implementation per server profile.
  *
  * Detection probes `GET {baseUrl}/api/info`: OpenCode 2.x answers 200 with a
  * JSON body containing a `version` field; OpenCode 1.x has no `/api/…` routes
- * at all (verified: no such routes in the v1.19.5 source), so anything else
- * - 404, SPA catch-all HTML, malformed body, network error - means "not v2".
+ * at all (verified: no such routes in the v1.19.5 source), so any other HTTP
+ * answer (404, SPA catch-all HTML, malformed body) means "not v2".
  *
  * Honours ServerProfile.v1CompatMode ([ServerConfig.v1CompatMode]):
- *  - true  → probe; fall back to [OpenCodeClientV1] on any probe failure.
+ *  - true  → probe; fall back to [OpenCodeClientV1] on a non-v2 HTTP answer.
  *  - false → probe; if the server doesn't answer as v2, throw
  *    [ApiVersionException] so the caller can surface "not an OpenCode 2.x
  *    server" instead of silently downgrading.
  *
-     * Only definitive HTTP answers are cached (2xx → V2, 404/other HTTP
-     * response → V1), with a TTL of 10 minutes: transport failures
-     * (IOException/timeout) propagate to the caller so the service's
+ * API traffic never follows redirects: a 3xx probe answer is
+ * [ApiConfigurationException], neither cached nor treated as V1.
+ * Only definitive HTTP answers are cached (2xx → V2, other non-3xx HTTP
+ * response → V1), with a TTL of 10 minutes: transport failures
+ * (IOException/timeout) propagate to the caller so the service's
  * reconnect/backoff can retry the probe later instead of serving a
  * poisoned "V1" result for a merely unreachable server. [invalidate] is
  * called from the profile store on any add/update/delete (editing a server
@@ -50,18 +57,6 @@ object ApiVersionDetector {
     private val cache = ConcurrentHashMap<String, CachedResult>()
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-
-    private val probeHttp: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .readTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .writeTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .callTimeout(PROBE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .retryOnConnectionFailure(false)
-        .build()
-
-    /** Call factory for the probe. Internal so unit tests can inject a
-     *  failing transport (e.g. a TLS handshake error) without a live server. */
-    internal var probeCallFactory: Call.Factory = probeHttp
 
     /** Last detection result for [baseUrl], or null when not probed yet or
      *  the cached result has expired ([cacheTtlMillis]). */
@@ -85,25 +80,21 @@ object ApiVersionDetector {
      * outcome is [ServerApi.V1]; transport failures (IOException/timeout)
      * propagate so the caller's reconnect/backoff retries the probe later.
      */
-    suspend fun detect(config: ServerConfig): ServerApi {
-        val key = config.normalizedBaseUrl
-        cached(key)?.let { return it }
-        val detected = probe(config)
-        cache[key] = CachedResult(detected, System.currentTimeMillis())
-        return detected
-    }
+    suspend fun detect(config: ServerConfig): ServerApi =
+        detect(config) { OpenCodeApp.factories.probe }
 
     /**
      * Builds the client for [config] honouring v1CompatMode. Throws
      * [ApiVersionException] when the profile requires v2 and the server
      * doesn't speak it.
      */
-    suspend fun clientFor(config: ServerConfig): OpenCodeClient =
-        when (detect(config)) {
-            ServerApi.V2 -> OpenCodeClientV2(config)
+    suspend fun clientFor(config: ServerConfig): OpenCodeClient {
+        val factories = OpenCodeApp.factories
+        return when (detect(config) { factories.probe }) {
+            ServerApi.V2 -> OpenCodeClientV2(config, factories.rest, factories.sse)
             ServerApi.V1 ->
                 if (config.v1CompatMode) {
-                    OpenCodeClientV1(config)
+                    OpenCodeClientV1(config, factories.rest, factories.sse)
                 } else {
                     throw ApiVersionException(
                         "${config.normalizedBaseUrl} does not answer the OpenCode 2.x API " +
@@ -111,6 +102,15 @@ object ApiVersionDetector {
                     )
                 }
         }
+    }
+
+    private suspend fun detect(config: ServerConfig, probeFactory: () -> Call.Factory): ServerApi {
+        val key = config.normalizedBaseUrl
+        cached(key)?.let { return it }
+        val detected = probe(config, probeFactory())
+        cache[key] = CachedResult(detected, System.currentTimeMillis())
+        return detected
+    }
 
     /**
      * Builds the web-UI deep link for a session, generation-aware:
@@ -142,9 +142,9 @@ object ApiVersionDetector {
             .withoutPadding()
             .encodeToString(value.toByteArray(Charsets.UTF_8))
 
-    /** 200 + parseable JSON `version` field → V2; absolutely anything else → V1.
-     *  Transport failures propagate uncached. */
-    private suspend fun probe(config: ServerConfig): ServerApi {
+    /** 200 + parseable JSON `version` field → V2; 3xx → configuration error;
+     *  any other HTTP response → V1. Transport failures propagate uncached. */
+    private suspend fun probe(config: ServerConfig, probeFactory: Call.Factory): ServerApi {
         val builder = Request.Builder().url("${config.normalizedBaseUrl}/api/info")
         config.authHeaderValue?.takeIf { it.isNotBlank() }?.let { raw ->
             // Same raw-header logic as the clients: "HeaderName: value" or a
@@ -156,7 +156,13 @@ object ApiVersionDetector {
                 builder.header("Authorization", raw.trim())
             }
         }
-        val body = executeAsync(probeCallFactory, builder.build()).use { resp ->
+        val body = executeAsync(probeFactory, builder.build()).use { resp ->
+            if (resp.code in 300..399) {
+                throw ApiConfigurationException(
+                    "Server answered the OpenCode API probe with HTTP ${resp.code}; " +
+                        "redirects are not followed - check the configured server URL",
+                )
+            }
             if (!resp.isSuccessful) return ServerApi.V1
             resp.body.string()
         }
@@ -187,6 +193,4 @@ object ApiVersionDetector {
     /** Cache TTL for detection results. Internal so unit tests can
      *  exercise expiry. */
     internal var cacheTtlMillis = 10L * 60_000L
-
-    private const val PROBE_TIMEOUT_SECONDS = 5L
 }

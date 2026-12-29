@@ -1,12 +1,15 @@
 package it.ferdiu.opencodewrapper.api
 
+import it.ferdiu.opencodewrapper.OpenCodeApp
 import it.ferdiu.opencodewrapper.data.ServerConfig
 import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -21,9 +24,23 @@ class ApiVersionDetectorTest {
         server = MockWebServer()
         server.start()
         ApiVersionDetector.invalidate()
+        OpenCodeApp.installTestFactories(
+            OpenCodeHttpFactories(
+                probe = OkHttpClient.Builder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build(),
+                rest = OkHttpClient(),
+                sse = OkHttpClient(),
+            ),
+        )
     }
 
-    @After fun tearDown() = server.shutdown()
+    @After fun tearDown() {
+        OpenCodeApp.clearTestFactories()
+        ApiVersionDetector.invalidate()
+        server.shutdown()
+    }
 
     private fun config(v1CompatMode: Boolean = true) = ServerConfig(
         baseUrl = server.url("/").toString().trimEnd('/'),
@@ -67,6 +84,54 @@ class ApiVersionDetectorTest {
         server.enqueue(MockResponse().setResponseCode(200).setBody("<!doctype html><html></html>"))
 
         assertEquals(ApiVersionDetector.ServerApi.V1, ApiVersionDetector.detect(config()))
+    }
+
+    @Test
+    fun `redirect probe is a configuration error not v1 and is not cached`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(302)
+                .setHeader("Location", "https://redirect.invalid/api/info"),
+        )
+
+        try {
+            ApiVersionDetector.detect(config())
+            fail("expected ApiConfigurationException")
+        } catch (e: ApiConfigurationException) {
+            assertTrue(e.message!!.contains("HTTP 302"))
+        }
+
+        assertNull(ApiVersionDetector.cached(config().baseUrl))
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `redirect probe with v1 compat still fails configuration instead of falling back`() = runTest {
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(302)
+                .setHeader("Location", "https://redirect.invalid/api/info"),
+        )
+
+        try {
+            ApiVersionDetector.clientFor(config(v1CompatMode = true))
+            fail("expected ApiConfigurationException")
+        } catch (e: ApiConfigurationException) {
+            // expected: redirects are configuration errors, never V1 evidence
+        }
+
+        assertEquals(1, server.requestCount)
+    }
+
+    @Test
+    fun `probe sends configured raw auth header through injected factory`() = runTest {
+        server.enqueue(MockResponse().setResponseCode(200).setBody("""{"version":"2.2.5"}"""))
+
+        ApiVersionDetector.detect(config().copy(authHeaderValue = "X-OpenCode-Key: probe-secret"))
+
+        val request = server.takeRequest()
+        assertEquals("/api/info", request.path)
+        assertEquals("probe-secret", request.getHeader("X-OpenCode-Key"))
     }
 
     @Test

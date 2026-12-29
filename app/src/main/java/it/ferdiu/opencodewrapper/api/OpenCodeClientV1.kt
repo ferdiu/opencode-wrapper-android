@@ -1,6 +1,7 @@
 package it.ferdiu.opencodewrapper.api
 
 import android.util.Log
+import it.ferdiu.opencodewrapper.OpenCodeApp
 import it.ferdiu.opencodewrapper.data.ServerConfig
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
@@ -24,7 +25,6 @@ import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
@@ -32,7 +32,6 @@ import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
 import java.io.IOException
-import java.util.concurrent.TimeUnit
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -77,20 +76,19 @@ import kotlin.coroutines.resumeWithException
  * front of `opencode serve`. So this client just attaches the raw header
  * the user configured, if any, on every request - it works with any
  * bearer/API-key style proxy without hard-coding a specific header name.
+ *
+ * [rest] and [sse] are role-specific transports: production defaults come
+ * from [OpenCodeApp.factories] (Cronet), while tests inject explicit
+ * OkHttp-backed factories. REST deadlines and the SSE startup/read watchdog
+ * are configured on those factories rather than cloned from one shared client.
  */
 class OpenCodeClientV1(
     private val config: ServerConfig,
-    private val http: OkHttpClient = defaultHttpClient(),
+    private val rest: Call.Factory = OpenCodeApp.factories.rest,
+    private val sse: Call.Factory = OpenCodeApp.factories.sse,
 ) : OpenCodeClient {
 
     private val json = Json { ignoreUnknownKeys = true; isLenient = true }
-
-    /** Bounded client for one-shot REST calls (replies, snapshots, health).
-     *  The generous-read-timeout [http] stays dedicated to the SSE stream
-     *  only. */
-    private val restHttp = http.newBuilder()
-        .callTimeout(REST_CALL_TIMEOUT_SECONDS, TimeUnit.SECONDS)
-        .build()
 
     override fun events(): Flow<OcEnvelope> = callbackFlow {
         // /global/event (root scope) forwards ALL instance events on the
@@ -135,7 +133,7 @@ class OpenCodeClientV1(
             }
         }
 
-        val source = EventSources.createFactory(http).newEventSource(request, listener)
+        val source = EventSources.createFactory(sse).newEventSource(request, listener)
         awaitClose { source.cancel() }
     }
 
@@ -475,7 +473,7 @@ class OpenCodeClientV1(
     }
 
     private suspend fun executeAsync(request: Request): Response = suspendCancellableCoroutine { cont ->
-        val call = restHttp.newCall(request)
+        val call = rest.newCall(request)
         cont.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
@@ -490,24 +488,5 @@ class OpenCodeClientV1(
 
     companion object {
         private const val TAG = "OpenCodeClientV1"
-        private const val REST_CALL_TIMEOUT_SECONDS = 30L
-
-        /** SSE read timeout. The stream is long-lived but never silent: the
-         *  server sends a `server.heartbeat` data event every 10 s, and
-         *  OkHttp restarts the read timeout on every byte received. Missing
-         *  roughly four in a row therefore means the connection is
-         *  dead/half-open (server restart, reverse-proxy or Tailscale flap):
-         *  the read timeout fires, the EventSource fails, [events] closes
-         *  with that IOException and OpenCodeEventService reconnects. A `0`
-         *  (infinite) timeout would hang instead, silently dropping
-         *  notifications until the app restarts. */
-        internal const val SSE_READ_TIMEOUT_MS = 45_000L
-
-        fun defaultHttpClient(readTimeoutMs: Long = SSE_READ_TIMEOUT_MS): OkHttpClient = OkHttpClient.Builder()
-            .connectTimeout(15, TimeUnit.SECONDS)
-            .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
-            .writeTimeout(15, TimeUnit.SECONDS)
-            .retryOnConnectionFailure(true)
-            .build()
     }
 }

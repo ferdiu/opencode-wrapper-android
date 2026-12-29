@@ -6,6 +6,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
@@ -33,12 +34,18 @@ class SseReadTimeoutTest {
     private fun serverConfig(): ServerConfig =
         ServerConfig(baseUrl = server.url("/").toString().trimEnd('/'), authHeaderValue = null)
 
+    private fun sseClient(readTimeoutMs: Long = 500): OkHttpClient =
+        OkHttpClient.Builder()
+            .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+            .build()
+
     @Test
-    fun `default http client keeps a finite read timeout`() {
+    fun `production sse role keeps a finite read timeout`() {
         // The read timeout is deliberately pinned and must never be 0:
         // 0 means infinite, so a dead stream would never error.
-        assertEquals(45_000L, OpenCodeClientV1.defaultHttpClient().readTimeoutMillis.toLong())
-        assertEquals(45_000L, OpenCodeClientV2.defaultHttpClient().readTimeoutMillis.toLong())
+        val timeouts = OpenCodeCronet.timeoutsFor(OpenCodeCronet.FactoryRole.SSE)
+        assertEquals(45_000L, timeouts.readTimeoutMillis.toLong())
+        assertTrue(timeouts.readTimeoutMillis > 0)
     }
 
     @Test
@@ -47,7 +54,8 @@ class SseReadTimeoutTest {
 
         val client = OpenCodeClientV2(
             serverConfig(),
-            OpenCodeClientV2.defaultHttpClient(readTimeoutMs = 500),
+            rest = OkHttpClient(),
+            sse = sseClient(readTimeoutMs = 500),
         )
 
         val startedAt = System.currentTimeMillis()
@@ -72,7 +80,8 @@ class SseReadTimeoutTest {
 
         val client = OpenCodeClientV1(
             serverConfig(),
-            OpenCodeClientV1.defaultHttpClient(readTimeoutMs = 500),
+            rest = OkHttpClient(),
+            sse = sseClient(readTimeoutMs = 500),
         )
 
         val startedAt = System.currentTimeMillis()
@@ -99,7 +108,8 @@ class SseReadTimeoutTest {
 
         val client = OpenCodeClientV2(
             serverConfig(),
-            OpenCodeClientV2.defaultHttpClient(readTimeoutMs = 500),
+            rest = OkHttpClient(),
+            sse = sseClient(readTimeoutMs = 500),
         )
 
         val error = runCatching {
