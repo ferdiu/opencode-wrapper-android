@@ -11,8 +11,8 @@ android {
         applicationId = "it.ferdiu.opencodewrapper"
         minSdk = 26 // Foreground service types + notification channels need 26+
         targetSdk = 35
-        versionCode = 11
-        versionName = "0.6.0"
+        versionCode = 12
+        versionName = "0.7.0"
     }
 
     buildTypes {
