@@ -61,9 +61,12 @@ dependencies {
     implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.security:security-crypto:1.1.0")
 
-    // Networking: OkHttp handles both plain REST calls and the SSE event stream.
+    // Networking: OkHttp request/response types and okhttp-sse parsing on top
+    // of an app-packaged Cronet native transport.
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
     implementation("com.squareup.okhttp3:okhttp-sse:5.5.1")
+    implementation("org.chromium.net:cronet-embedded:500.1.0")
+    implementation("com.google.net.cronet:cronet-okhttp:0.1.2")
 
     // JSON parsing for OpenCode API payloads.
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
