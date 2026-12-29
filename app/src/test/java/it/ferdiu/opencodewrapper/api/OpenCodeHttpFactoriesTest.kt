@@ -6,14 +6,26 @@ import java.io.IOException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.reflect.KClass
 import okhttp3.Call
 import okhttp3.Callback
+import okhttp3.EventListener
+import okhttp3.MediaType
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.ResponseBody
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.SocketPolicy
+import okio.Buffer
+import okio.BufferedSource
+import okio.Source
+import okio.Timeout
+import okio.buffer
 import org.chromium.net.CronetProvider
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -214,6 +226,145 @@ class OpenCodeHttpFactoriesTest {
         } finally {
             scheduler.shutdownNow()
         }
+    }
+
+    @Test
+    fun `sse startup deadline firing before in flight response closes it with a single timeout failure`() {
+        val scheduler = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "startup-deadline-race-test").apply { isDaemon = true }
+        }
+        try {
+            val delegate = FakeCallFactory()
+            val factory = StartupDeadlineCallFactory(delegate, 50L, scheduler)
+            val request = delegate.call.fakeRequest
+            val call = factory.newCall(request)
+
+            val responses = AtomicInteger()
+            val failures = AtomicInteger()
+            val totalCallbacks = AtomicInteger()
+            val delivered = CountDownLatch(1)
+            var failure: IOException? = null
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    totalCallbacks.incrementAndGet()
+                    failures.incrementAndGet()
+                    failure = e
+                    delivered.countDown()
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    totalCallbacks.incrementAndGet()
+                    responses.incrementAndGet()
+                    response.close()
+                    delivered.countDown()
+                }
+            })
+
+            assertTrue(
+                "startup deadline must cancel the delegate call",
+                delegate.call.canceled.await(3, TimeUnit.SECONDS),
+            )
+
+            val trackedBody = TrackingSource()
+            delegate.call.respond(responseWithBody(request, trackedBody))
+            // Simulate the delegate's canceled call racing in with late
+            // callbacks: none of them may deliver a second callback.
+            delegate.call.fail(IOException("late failure after deadline"))
+            delegate.call.respond(responseWithBody(request, TrackingSource()))
+
+            assertTrue("callback was not delivered", delivered.await(3, TimeUnit.SECONDS))
+            assertTrue("expired response must be closed", trackedBody.closed.get())
+            assertEquals(0, responses.get())
+            assertEquals(1, failures.get())
+            assertEquals(1, totalCallbacks.get())
+            assertTrue(
+                "expected startup deadline failure, got ${failure?.message}",
+                failure?.message?.contains("startup deadline exceeded") == true,
+            )
+        } finally {
+            scheduler.shutdownNow()
+        }
+    }
+
+    private fun responseWithBody(request: Request, source: TrackingSource): Response =
+        Response.Builder()
+            .request(request)
+            .protocol(Protocol.HTTP_1_1)
+            .code(200)
+            .message("OK")
+            .body(object : ResponseBody() {
+                private val buffered = source.buffer()
+
+                override fun contentType(): MediaType? = null
+
+                override fun contentLength(): Long = 0
+
+                override fun source(): BufferedSource = buffered
+            })
+            .build()
+
+    private class TrackingSource : Source {
+        val closed = AtomicBoolean(false)
+
+        override fun read(sink: Buffer, byteCount: Long): Long = -1L
+
+        override fun timeout(): Timeout = Timeout.NONE
+
+        override fun close() {
+            closed.set(true)
+        }
+    }
+
+    private class FakeCallFactory(val call: FakeCall = FakeCall()) : Call.Factory {
+        override fun newCall(request: Request): Call = call
+    }
+
+    private class FakeCall : Call {
+        val fakeRequest: Request = Request.Builder().url("https://example.test/stream").build()
+        val canceled = CountDownLatch(1)
+        private var callback: Callback? = null
+        private var canceledFlag = false
+        private var executed = false
+
+        fun respond(response: Response) {
+            callback?.onResponse(this, response)
+        }
+
+        fun fail(error: IOException) {
+            callback?.onFailure(this, error)
+        }
+
+        override fun request(): Request = fakeRequest
+
+        override fun execute(): Response = throw UnsupportedOperationException()
+
+        override fun enqueue(responseCallback: Callback) {
+            callback = responseCallback
+            executed = true
+        }
+
+        override fun cancel() {
+            canceledFlag = true
+            canceled.countDown()
+        }
+
+        override fun isExecuted(): Boolean = executed
+
+        override fun isCanceled(): Boolean = canceledFlag
+
+        override fun timeout(): Timeout = Timeout.NONE
+
+        override fun addEventListener(eventListener: EventListener) = Unit
+
+        override fun <T : Any> tag(type: KClass<T>): T? = null
+
+        override fun <T> tag(type: Class<out T>): T? = null
+
+        override fun <T : Any> tag(type: KClass<T>, computeIfAbsent: () -> T): T = computeIfAbsent()
+
+        override fun <T : Any> tag(type: Class<T>, computeIfAbsent: () -> T): T = computeIfAbsent()
+
+        override fun clone(): Call = FakeCall()
     }
 
     private data class TestProvider(val name: String, val enabled: Boolean)

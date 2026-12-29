@@ -1,6 +1,7 @@
 package it.ferdiu.opencodewrapper.service
 
 import it.ferdiu.opencodewrapper.OpenCodeApp
+import it.ferdiu.opencodewrapper.api.ApiConfigurationException
 import it.ferdiu.opencodewrapper.api.ApiVersionDetector
 import it.ferdiu.opencodewrapper.api.ApiVersionException
 import it.ferdiu.opencodewrapper.api.OpenCodeHttpFactories
@@ -77,6 +78,30 @@ class ClientResolutionTest {
 
         assertTrue(outcome is ClientForOutcome.TerminalRejection)
         assertEquals(ApiVersionException::class.java, (outcome as ClientForOutcome.TerminalRejection).error.javaClass)
+    }
+
+    @Test
+    fun `redirect probe is terminal configuration rejection`() = runTest {
+        OpenCodeApp.installTestFactories(
+            OpenCodeHttpFactories(
+                probe = OkHttpClient.Builder()
+                    .followRedirects(false)
+                    .followSslRedirects(false)
+                    .build(),
+                rest = OkHttpClient(),
+                sse = OkHttpClient(),
+            ),
+        )
+        server.enqueue(
+            MockResponse()
+                .setResponseCode(302)
+                .setHeader("Location", "https://redirect.invalid/api/info"),
+        )
+
+        val outcome = resolveClientFor(config(v1CompatMode = false))
+
+        assertTrue(outcome is ClientForOutcome.TerminalRejection)
+        assertTrue((outcome as ClientForOutcome.TerminalRejection).error is ApiConfigurationException)
     }
 
     @Test

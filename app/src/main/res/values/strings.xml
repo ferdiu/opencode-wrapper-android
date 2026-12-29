@@ -24,6 +24,7 @@
     <string name="service_notif_reconnecting">Reconnecting…</string>
     <string name="service_notif_offline">Not connected — tap to configure</string>
     <string name="service_notif_not_v2_server">Server is not an OpenCode 2.x server (v1 fallback disabled)</string>
+    <string name="service_notif_redirect">Server URL redirects; check the configured address</string>
 
     <string name="notif_action_allow">Allow</string>
     <string name="notif_action_allow_always">Allow always</string>

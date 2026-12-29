@@ -10,6 +10,8 @@ import androidx.annotation.RequiresApi
 import androidx.core.app.ServiceCompat
 import androidx.lifecycle.LifecycleService
 import androidx.lifecycle.lifecycleScope
+import it.ferdiu.opencodewrapper.api.ApiConfigurationException
+import it.ferdiu.opencodewrapper.api.ApiVersionException
 import it.ferdiu.opencodewrapper.api.OcEnvelope
 import it.ferdiu.opencodewrapper.api.OcEvent
 import it.ferdiu.opencodewrapper.api.OpenCodeClient
@@ -104,11 +106,13 @@ class OpenCodeEventService : LifecycleService() {
                 val client: OpenCodeClient = when (val resolution = resolveClientFor(config)) {
                     is ClientForOutcome.Ready -> resolution.client
                     is ClientForOutcome.TerminalRejection -> {
-                        // Strict-v2 profile on a non-v2 server: surface it and
-                        // stop the connection loop for this server instead of
+                        // Strict-v2 profile on a non-v2 server, or a probe
+                        // configuration error (a 3xx redirect, which API
+                        // traffic never follows): surface it and stop the
+                        // connection loop for this server instead of
                         // retry-flooding (the loop restarts with the service).
-                        Log.w(TAG, "Server rejected as not OpenCode 2.x (${resolution.error.javaClass.simpleName})")
-                        updateServiceNotification(getString(it.ferdiu.opencodewrapper.R.string.service_notif_not_v2_server))
+                        Log.w(TAG, "Server probe rejected (${resolution.error.javaClass.simpleName})")
+                        updateServiceNotification(getString(terminalRejectionStatusRes(resolution.error)))
                         return@launch
                     }
                     is ClientForOutcome.RetryableFailure -> {
@@ -314,3 +318,12 @@ class OpenCodeEventService : LifecycleService() {
         }
     }
 }
+
+/** Foreground status text for a terminal probe rejection: a redirecting
+ *  server URL is a configuration problem, not evidence of a non-v2 server. */
+internal fun terminalRejectionStatusRes(error: ApiVersionException): Int =
+    if (error is ApiConfigurationException) {
+        it.ferdiu.opencodewrapper.R.string.service_notif_redirect
+    } else {
+        it.ferdiu.opencodewrapper.R.string.service_notif_not_v2_server
+    }
